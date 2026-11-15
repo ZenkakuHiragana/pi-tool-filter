@@ -84,6 +84,8 @@ export function registerScriptTests(): void {
       blocked(await call(handler, "bash", { command: "node -e 'require(\"child_process\")[`execSync`](\"git push\")'" }), "subscript のテンプレートリテラル");
       blocked(await call(handler, "bash", { command: `pwsh -WorkingDirectory /tmp <<'EOF'\ngit push\nEOF` }), "-WorkingDirectory は置換型として追跡し本文を検査する");
       blocked(await call(handler, "bash", { command: `printf 日本 && python <<'PY'\nimport subprocess; subprocess.run(['git','push'])\nPY` }), "非ASCIIを先行させたheredoc本文");
+      blocked(await call(handler, "bash", { command: `python <<'PY' | cat\n# 日本語のコメント\nimport subprocess; subprocess.run(['git','push'])\nPY` }), "本文の中で非ASCIIの後ろに続くheredoc本文");
+      blocked(await call(handler, "bash", { command: `echo 😀 | python <<-PY\n\timport subprocess; subprocess.run(['git','push'])\n\tPY` }), "サロゲートペアを先行させたタブ除去heredoc本文");
       blocked(await call(handler, "bash", { command: `python <<'PY' | cat\nimport subprocess; subprocess.run(['git','push'])\nPY` }), "パイプ先頭コマンドのheredoc本文");
       blocked(await call(handler, "bash", { command: `python <<'PY' && echo ok\nimport subprocess; subprocess.run(['git','push'])\nPY` }), "&&の左辺コマンドのheredoc本文");
       allowed(await call(handler, "bash", { command: `python -c '' <<'PY'\nimport subprocess; subprocess.run(['git','push'])\nPY` }), "空の-c本文のheredocはデータ");

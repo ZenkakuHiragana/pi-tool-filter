@@ -331,9 +331,8 @@ function findStatementCommands(statement: BashNode): BashNode[] {
   }
   return found;
 }
-function findBashHeredocs(root: BashNode, rawText: string): BashHeredoc[] {
+function findBashHeredocs(root: BashNode): BashHeredoc[] {
   const heredocs: BashHeredoc[] = [];
-  const rawBytes = Buffer.from(rawText, "utf8");
   const stack = [root];
   const statementCommands = new Map<number, BashNode[]>();
   while (stack.length > 0) {
@@ -366,27 +365,30 @@ function findBashHeredocs(root: BashNode, rawText: string): BashHeredoc[] {
         if (ownerStart < 0) ownerStart = bestStart;
         let quoted = false;
         let tabStrip = false;
-        let bodyStart = -1;
-        let bodyEnd = -1;
+        let startText: string | undefined;
+        let endText: string | undefined;
         for (let index = 0; index < node.childCount; index += 1) {
           const child = node.child(index);
           if (child?.type === "heredoc_start") {
             quoted = child.text.startsWith("'") || child.text.startsWith('"');
-            bodyStart = child.endIndex;
+            startText = child.text;
           } else if (child?.type === "heredoc_end") {
-            bodyEnd = child.startIndex;
+            endText = child.text;
           } else if (child?.text === "<<-") {
             tabStrip = true;
           }
         }
-        if (ownerStart >= 0 && bodyStart >= 0 && bodyEnd > bodyStart) {
-          // tree-sitter-bash のノード位置は UTF-8 バイト位置であるため、
-          // 本文の改行検索と切り出しも同じバイト列上で行う。
-          // パイプライン等で開始行に後続トークン（| cat 等）が続く場合は、
-          // heredoc_start の直後ではなく改行位置から切り出す。
-          const lineBreak = rawBytes.indexOf(0x0a, bodyStart);
-          const contentStart = lineBreak >= 0 && lineBreak < bodyEnd ? lineBreak + 1 : bodyStart;
-          let body = rawBytes.subarray(contentStart, bodyEnd).toString("utf8").replace(/^\r/, "");
+        // 本文は、この heredoc_redirect の text のうち、開始の区切りがある行の次の行から終わりの区切りの直前まで。
+        // パイプライン等で開始行に後続トークン（| cat 等）が続いても、改行位置から切り出す。
+        // ノード位置（startIndex / endIndex）は、型定義ではバイト位置とされているが、文字列を解析させると UTF-16 の位置を返すため、
+        // 位置で元の文字列を切り出さない（単位を取り違えると、非 ASCII 文字の後ろの本文がずれて検査を逃す）。
+        // heredoc_body の text は本文の先頭の字下げを含まないため使わない。
+        const text = node.text;
+        const startAt = startText === undefined ? -1 : text.indexOf(startText);
+        const lineBreak = startAt < 0 || startText === undefined ? -1 : text.indexOf("\n", startAt + startText.length);
+        const bodyEnd = endText !== undefined && text.endsWith(endText) ? text.length - endText.length : -1;
+        if (ownerStart >= 0 && lineBreak >= 0 && bodyEnd > lineBreak) {
+          let body = text.slice(lineBreak + 1, bodyEnd).replace(/^\r/, "");
           if (tabStrip) body = body.split("\n").map((line) => line.replace(/^\t+/, "")).join("\n");
           if (body.trim()) heredocs.push({ body, quoted, ownerStart });
         }
@@ -598,7 +600,7 @@ export async function inspectBash(command: string, config: FilterConfig, cwd = p
     let cwdState: BashCwdState = { cwd, frozen: false };
     const commandNodes = findCommandNodes(tree.rootNode).sort((left, right) => left.startIndex - right.startIndex);
     const redirects = findBashRedirects(tree.rootNode);
-    const heredocs = findBashHeredocs(tree.rootNode, command);
+    const heredocs = findBashHeredocs(tree.rootNode);
     const heredocsByOwner = new Map<number, BashHeredoc[]>();
     for (const heredoc of heredocs) {
       const owned = heredocsByOwner.get(heredoc.ownerStart) ?? [];

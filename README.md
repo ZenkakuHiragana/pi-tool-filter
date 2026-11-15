@@ -2,19 +2,19 @@
 
 A permission filter for [Pi](https://pi.dev). It inspects every `read`, `find`, `grep`, `ls`, `edit`, `write`, and `bash` tool call before it runs and blocks the ones your rules do not allow. The filter never asks; each call is either allowed or blocked.
 
-For `bash`, it parses the command with tree-sitter instead of matching the raw text. It follows common wrappers (`sudo`, `env`, `timeout`, `xargs`, `find -exec`, ...), `cd`, redirections, the remote command of `ssh`, and inline or heredoc scripts for bash, Python, Node.js, and PowerShell. It matches each command it finds against the command patterns, and checks the files that redirections and known commands (`cp`, `mv`, `cat`, `touch`, `rm`, `git clone`, ...) read or write against the path rules.
+For `bash`, it parses the command with tree-sitter instead of matching the raw text. It follows common wrappers (`sudo`, `env`, `timeout`, `xargs`, `find -exec`, ...), `cd`, redirections, the remote command of `ssh`, and inline or heredoc scripts for bash, Python, Node.js, and PowerShell. It matches each command it finds against the command patterns, and checks the files that redirections and the common forms of known commands (`cp`, `mv`, `cat`, `touch`, `rm`, `git clone`, ...) read or write against the path rules.
 
 When a bash command matches a deny pattern, the reason returned to the model says the denial is an authorization decision and that it must not reach the same effect another way.
 
 > [!IMPORTANT]
-> This is a guard against mistakes, not a sandbox. It does not see:
+> This is a guard against mistakes, not a sandbox. It reads the command statically and allows what it cannot read. For example, it does not check:
 >
-> - values known only at run time, such as `$VAR`, `$(...)`, or a `cd` to a variable; paths after such a value are not checked,
-> - files read or written by commands it does not know, or by programs and script files it does not open,
-> - commands nested more than a few levels deep,
+> - paths that contain values known only at run time, such as `$VAR` or `$(...)`; after a `cd` to such a value, relative paths are judged from the previous directory,
+> - files read or written by commands it does not know, by forms of known commands it does not parse (such as `sed -i`), or by programs and script files it does not open,
+> - script bodies passed with interpreter options it does not parse, and commands nested more than a few levels deep,
 > - paths on the remote side of `ssh`.
 >
-> Without the tree-sitter dependencies, it falls back to a simpler check of the command text.
+> When the tree-sitter dependencies are missing or the command does not parse, it falls back to matching the command text and its redirections, without the file checks of known commands.
 
 ## Installation
 
@@ -53,11 +53,11 @@ The rules live in their own file rather than in Pi's `settings.json`, because a 
 - Path patterns support `~`, `*`, and `**`. Matching is case-insensitive. A pattern is matched against the absolute path, the path under `~`, and the path relative to the working directory.
 - `read` and `bash`: `allow` wins over `deny`. Anything that matches neither is allowed. A bash command that passes its own patterns is still blocked if a file it reads or writes is not allowed.
 - `write`: `deny` wins over `allow`. A path that matches neither is allowed inside the working directory, and follows `outsideDefault` outside it. A `dir/**` allow pattern also allows creating and deleting `dir` itself.
-- Modes whose write targets cannot be known in advance (`tar -P`, `7z -spf`, `unzip -:`, ...) are always blocked.
+- Modes whose write targets cannot be known in advance (`tar -P`, `7z -spf`, `unzip -:`, ...) are blocked, except on the remote side of `ssh`.
 - In a command pattern, a trailing ` *` also matches the command without arguments: `git push *` matches `git push`.
 
 > [!WARNING]
-> If the file is missing, is not valid JSONC, or has no `write.outsideDefault` of `"allow"` or `"deny"`, the filter allows everything. A rule list that is not an array of strings is silently treated as empty.
+> If the file is missing, is not valid JSONC, or has no `write.outsideDefault` of `"allow"` or `"deny"`, the filter allows everything. A rule list that is not an array is silently treated as empty, and entries that are not strings are dropped.
 
 ## Development
 

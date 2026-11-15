@@ -81,9 +81,9 @@ export function readConfig(): any {
 
 export async function handlerFor(config: any, extensionEntryPath = extensionPath): Promise<any> {
   writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
-  // Pi の公開 API で、実際の起動と同じ探索と読み込みを通す。agentDir の extensions は空だが、cwd の .pi/extensions も探索されるため、
-  // 指定した拡張以外が読み込まれたら下の件数の確認で失敗させる。
-  const loaded = await discoverAndLoadExtensions([extensionEntryPath], cwd, agentDir);
+  // Pi の公開 API で、実際の起動と同じ読み込みを通す。探索の起点（cwd/.pi/extensions と agentDir/extensions）をどちらも空の一時フォルダにして、
+  // このリポジトリの .pi/extensions などにある別の拡張を読み込んで実行しない。判定に使う作業ディレクトリは call() が渡す。
+  const loaded = await discoverAndLoadExtensions([extensionEntryPath], agentDir, agentDir);
   assert.deepEqual(loaded.errors, [], "Pi拡張の読み込みに失敗");
   assert.equal(loaded.extensions.length, 1, "Pi拡張が1件読み込まれる");
   const handlers = loaded.extensions[0].handlers.get("tool_call") ?? [];

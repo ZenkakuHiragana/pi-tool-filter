@@ -1,48 +1,48 @@
 # pi-tool-filter
 
-A permission filter for [Pi](https://pi.dev). It inspects every `read`, `find`, `grep`, `ls`, `edit`, `write`, and `bash` tool call before it runs and blocks the ones your rules do not allow. The filter never asks; each call is either allowed or blocked.
+[Pi](https://pi.dev) の権限フィルター。`read`、`find`、`grep`、`ls`、`edit`、`write`、`bash` のツール呼び出しを実行前にすべて検査し、規則で許していないものを拒否する。確認は求めず、各呼び出しを許可か拒否のどちらかに決める。
 
-For `bash`, it parses the command with tree-sitter instead of matching the raw text. It follows common wrappers (`sudo`, `env`, `timeout`, `xargs`, `find -exec`, ...), `cd`, redirections, the remote command of `ssh`, and inline or heredoc scripts for bash, Python, Node.js, and PowerShell. It matches each command it finds against the command patterns, and checks the files that redirections and the common forms of known commands (`cp`, `mv`, `cat`, `touch`, `rm`, `git clone`, ...) read or write against the path rules.
+`bash` のコマンドは、文字列のまま照合せず tree-sitter で解析する。よく使うラッパー（`sudo`、`env`、`timeout`、`xargs`、`find -exec` など）、`cd`、リダイレクト、`ssh` のリモートコマンド、bash・Python・Node.js・PowerShell のインラインと heredoc のスクリプトをたどる。見つけたコマンドをそれぞれコマンドの規則と照合し、リダイレクトと、既知のコマンド（`cp`、`mv`、`cat`、`touch`、`rm`、`git clone` など）のよくある形が読み書きするファイルをパスの規則と照合する。
 
-When a bash command matches a deny pattern, the reason returned to the model says the denial is an authorization decision and that it must not reach the same effect another way.
+bash のコマンドが拒否の規則に一致したときは、拒否が認可判断であることと、同じ作用を別の方法で実現してはならないことを、拒否理由としてモデルへ返す。
 
 > [!IMPORTANT]
-> This is a guard against mistakes, not a sandbox. It reads the command statically and allows what it cannot read. For example, it does not check:
+> これはサンドボックスではなく、誤操作を防ぐためのもの。コマンドを実行前に読むだけで、読み取れないものは許可する。例えば次のものは検査しない。
 >
-> - paths that contain values known only at run time, such as `$VAR` or `$(...)`; after a `cd` to such a value, relative paths are judged from the previous directory,
-> - files read or written by commands it does not know, by forms of known commands it does not parse, or by programs and script files it does not open,
-> - script bodies passed with interpreter options it does not parse, and commands nested more than a few levels deep,
-> - paths on the remote side of `ssh`.
+> - `$VAR` や `$(...)` のように実行時にしか値が決まらないものを含むパス。そうした値への `cd` の後は、相対パスを移動前のディレクトリから判定する
+> - 知らないコマンド、既知のコマンドのうち解析しない形、フィルターが中身を開かないプログラムやスクリプトファイルが読み書きするファイル
+> - 解析しないオプションを付けてインタープリタに渡したスクリプトの本文と、何段も入れ子になったコマンド
+> - `ssh` のリモート側のパス
 >
-> Without the bash grammar, or when a command does not parse, it checks only the command patterns, redirections, and PowerShell bodies, not the files that known commands read or write. Without the Python or JavaScript grammar, those script bodies are not checked.
+> bash の文法が無いときや、コマンドを構文解析できないときは、コマンドの規則、リダイレクト、PowerShell の本文だけを検査し、既知のコマンドが読み書きするファイルは検査しない。Python や JavaScript の文法が無いときは、それぞれのスクリプトの本文を検査しない。
 
-## Installation
+## インストール
 
 ```bash
 pi install git:github.com/ZenkakuHiragana/pi-tool-filter
 ```
 
-## Configuration
+## 設定
 
-The filter reads `pi-tool-filter.jsonc` from Pi's agent directory (`~/.pi/agent/pi-tool-filter.jsonc`, or `$PI_CODING_AGENT_DIR/pi-tool-filter.jsonc`) once, when the extension loads. Run `/reload` after editing it.
+拡張を読み込むときに一度だけ、Pi のエージェントのフォルダにある `pi-tool-filter.jsonc` を読む（`~/.pi/agent/pi-tool-filter.jsonc`、または `$PI_CODING_AGENT_DIR/pi-tool-filter.jsonc`）。編集したら `/reload` する。
 
-The rules live in their own file rather than in Pi's `settings.json`, because a project's `.pi/settings.json` can override `settings.json`, and an agent could loosen the rules by writing to it. A trusted project can still change which packages load, so review project package declarations before granting project trust.
+規則を Pi の `settings.json` に入れず専用のファイルに置くのは、プロジェクトの `.pi/settings.json` が `settings.json` を上書きでき、エージェントがそこへ書き込んで規則を緩められるため。ただし、信頼したプロジェクトは読み込むパッケージを変えられるので、プロジェクトを信頼する前にそのパッケージの宣言を確かめること。
 
 ```jsonc
 {
-  // Paths the read-only tools (read, find, grep, ls) and bash commands may read.
+  // 読み取り専用のツール（read、find、grep、ls）と bash のコマンドが読んでよいパス。
   "read": {
     "allow": [],
     "deny": ["~/.ssh", "~/.ssh/**", "~/.aws/**"]
   },
-  // Paths edit, write, and bash commands may write.
+  // edit、write と bash のコマンドが書き込んでよいパス。
   "write": {
     "allow": ["/tmp/pi/**"],
     "deny": [".git", ".git/**"],
-    // What to do with a write outside the working directory that matches no rule: "allow" or "deny".
+    // 作業ディレクトリの外への書き込みで、どの規則にも一致しないときの扱い。"allow" か "deny"。
     "outsideDefault": "deny"
   },
-  // Glob patterns matched against bash commands, including commands nested in wrappers and scripts.
+  // bash のコマンドと照合する Glob。ラッパーやスクリプトの中のコマンドとも照合する。
   "bash": {
     "allow": [],
     "deny": ["git push *", "docker push *"]
@@ -50,20 +50,24 @@ The rules live in their own file rather than in Pi's `settings.json`, because a 
 }
 ```
 
-- Path patterns support `~`, `*`, and `**`. Matching is case-insensitive. A pattern is matched against the absolute path, the path under `~`, and the path relative to the working directory.
-- `read` and `bash`: `allow` wins over `deny`. Anything that matches neither is allowed. A bash command that passes its own patterns is still blocked if a file it reads or writes is not allowed.
-- `write`: `deny` wins over `allow`. A path that matches neither is allowed inside the working directory, and follows `outsideDefault` outside it. A `dir/**` allow pattern also allows creating and deleting `dir` itself.
-- Modes whose write targets cannot be known in advance (`tar -P`, `7z -spf`, `unzip -:`, ...) are blocked when they appear in a bash command the filter parses, regardless of the path rules. Inside PowerShell bodies and on the remote side of `ssh` they are not.
-- In a command pattern, a trailing ` *` also matches the command without arguments: `git push *` matches `git push`.
+- パスの規則には `~`、`*`、`**` が使える。大文字と小文字は区別しない。絶対パス、`~` からのパス、作業ディレクトリからの相対パスのそれぞれと照合する。
+- `read` と `bash`：`allow` が `deny` より優先する。どちらにも一致しなければ許可する。bash のコマンドは、コマンドの規則を通っても、読み書きするファイルが許されていなければ拒否する。
+- `write`：`deny` が `allow` より優先する。どちらにも一致しないパスは、作業ディレクトリの中なら許可し、外なら `outsideDefault` に従う。`dir/**` の形の許可は、`dir` 自体の作成と削除も許可する。
+- 書き込み先を前もって決められないモード（`tar -P`、`7z -spf`、`unzip -:` など）は、フィルターが解析する bash のコマンドに現れたとき、パスの規則に関係なく拒否する。PowerShell の本文の中と `ssh` のリモート側では拒否しない。
+- コマンドの規則の末尾の ` *` は、引数の無いコマンドにも一致する。`git push *` は `git push` に一致する。
 
 > [!WARNING]
-> If the file is missing, is not valid JSONC, or has no `write.outsideDefault` of `"allow"` or `"deny"`, the filter allows everything. A rule list that is not an array is silently treated as empty, and entries that are not strings are dropped.
+> ファイルが無いとき、JSONC として読めないとき、`write.outsideDefault` が `"allow"` でも `"deny"` でもないときは、Pi の既定と同じくすべて許可する。配列でない規則のリストは何も言わずに空として扱い、文字列でない要素は捨てる。
 
-## Development
+## 開発
 
 ```bash
 npm install
 npm test
 ```
 
-The tests load `index.ts` through Pi's real extension loader from the `@earendil-works/pi-coding-agent` dev dependency. They use a temporary agent directory and the rules in `tests/config.jsonc`, so they do not touch your real configuration. The tests assume Windows with Git Bash paths and need `pwsh` or `powershell`.
+テストは、devDependency の `@earendil-works/pi-coding-agent` にある Pi の実際の拡張ローダーで `index.ts` を読み込む。一時的なエージェントのフォルダと `tests/config.jsonc` の規則を使うので、本物の設定には触れない。テストは Windows と Git Bash のパスを前提にしており、`pwsh` か `powershell` が必要。
+
+## ライセンス
+
+[MIT](LICENSE)

@@ -2,6 +2,7 @@
   "name": "pi-tool-filter",
   "private": true,
   "type": "module",
+  "license": "MIT",
   "scripts": {
     "test": "node --test index.test.ts"
   },

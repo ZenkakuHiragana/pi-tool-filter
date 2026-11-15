@@ -14,7 +14,7 @@ When a bash command matches a deny pattern, the reason returned to the model say
 > - script bodies passed with interpreter options it does not parse, and commands nested more than a few levels deep,
 > - paths on the remote side of `ssh`.
 >
-> Without the tree-sitter dependencies, or when a command does not parse, the checks are weaker.
+> Without the bash grammar, or when a command does not parse, it checks only the command patterns, redirections, and PowerShell bodies, not the files that known commands read or write. Without the Python or JavaScript grammar, those script bodies are not checked.
 
 ## Installation
 
@@ -53,7 +53,7 @@ The rules live in their own file rather than in Pi's `settings.json`, because a 
 - Path patterns support `~`, `*`, and `**`. Matching is case-insensitive. A pattern is matched against the absolute path, the path under `~`, and the path relative to the working directory.
 - `read` and `bash`: `allow` wins over `deny`. Anything that matches neither is allowed. A bash command that passes its own patterns is still blocked if a file it reads or writes is not allowed.
 - `write`: `deny` wins over `allow`. A path that matches neither is allowed inside the working directory, and follows `outsideDefault` outside it. A `dir/**` allow pattern also allows creating and deleting `dir` itself.
-- Modes whose write targets cannot be known in advance (`tar -P`, `7z -spf`, `unzip -:`, ...) are blocked when the filter finds them in a local command, regardless of the path rules.
+- Modes whose write targets cannot be known in advance (`tar -P`, `7z -spf`, `unzip -:`, ...) are blocked when they appear in a bash command the filter parses, regardless of the path rules. Inside PowerShell bodies and on the remote side of `ssh` they are not.
 - In a command pattern, a trailing ` *` also matches the command without arguments: `git push *` matches `git push`.
 
 > [!WARNING]

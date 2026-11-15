@@ -10,11 +10,11 @@ When a bash command matches a deny pattern, the reason returned to the model say
 > This is a guard against mistakes, not a sandbox. It reads the command statically and allows what it cannot read. For example, it does not check:
 >
 > - paths that contain values known only at run time, such as `$VAR` or `$(...)`; after a `cd` to such a value, relative paths are judged from the previous directory,
-> - files read or written by commands it does not know, by forms of known commands it does not parse (such as `sed -i`), or by programs and script files it does not open,
+> - files read or written by commands it does not know, by forms of known commands it does not parse, or by programs and script files it does not open,
 > - script bodies passed with interpreter options it does not parse, and commands nested more than a few levels deep,
 > - paths on the remote side of `ssh`.
 >
-> When the tree-sitter dependencies are missing or the command does not parse, it falls back to matching the command text and its redirections, without the file checks of known commands.
+> Without the tree-sitter dependencies, or when a command does not parse, the checks are weaker.
 
 ## Installation
 
@@ -53,7 +53,7 @@ The rules live in their own file rather than in Pi's `settings.json`, because a 
 - Path patterns support `~`, `*`, and `**`. Matching is case-insensitive. A pattern is matched against the absolute path, the path under `~`, and the path relative to the working directory.
 - `read` and `bash`: `allow` wins over `deny`. Anything that matches neither is allowed. A bash command that passes its own patterns is still blocked if a file it reads or writes is not allowed.
 - `write`: `deny` wins over `allow`. A path that matches neither is allowed inside the working directory, and follows `outsideDefault` outside it. A `dir/**` allow pattern also allows creating and deleting `dir` itself.
-- Modes whose write targets cannot be known in advance (`tar -P`, `7z -spf`, `unzip -:`, ...) are blocked, except on the remote side of `ssh`.
+- Modes whose write targets cannot be known in advance (`tar -P`, `7z -spf`, `unzip -:`, ...) are blocked when the filter finds them in a local command, regardless of the path rules.
 - In a command pattern, a trailing ` *` also matches the command without arguments: `git push *` matches `git push`.
 
 > [!WARNING]

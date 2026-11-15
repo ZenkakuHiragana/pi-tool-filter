@@ -34,7 +34,7 @@ export function registerSpecTests(): void {
 
       // git -C は実行ディレクトリを変える（境界外 -C のバイパスを防ぐ）。
       blocked(await call(handler, "bash", { command: `git -C ${home} clone https://x/y` }), "git -C 境界外 clone 拒否");
-      allowed(await call(handler, "bash", { command: `git -C ${home} clone https://x/y ${cwd.replaceAll("\\", "/")}/repo` }), "git -C 境界外でも明示境界内 dir は許可");
+      allowed(await call(handler, "bash", { command: `git -C ${home} clone https://x/y "${cwd.replaceAll("\\", "/")}/repo"` }), "git -C 境界外でも明示境界内 dir は許可");
 
       // --recurse-submodules(値省略可)で位置引数が崩れない。
       blocked(await call(handler, "bash", { command: `git clone --recurse-submodules https://x/y ${home}/repo` }), "--recurse-submodules 明示境界外 拒否");

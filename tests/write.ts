@@ -8,10 +8,10 @@ export function registerWriteTests(): void {
     try {
       const baseConfig = readConfig();
       const denyConfig = structuredClone(baseConfig);
-      denyConfig.write.deny = [...(denyConfig.write.deny ?? []), "dot_pi/**"];
+      denyConfig.write.deny = [...(denyConfig.write.deny ?? []), "tests/**"];
       const handler = await handlerFor(denyConfig);
-      blocked(await call(handler, "write", { path: "dot_pi/agent/reject.txt" }), "作業ディレクトリ内 write の明示 deny");
-      blocked(await call(handler, "edit", { path: "dot_pi/agent/reject.txt" }), "作業ディレクトリ内 edit の明示 deny");
+      blocked(await call(handler, "write", { path: "tests/reject.txt" }), "作業ディレクトリ内 write の明示 deny");
+      blocked(await call(handler, "edit", { path: "tests/reject.txt" }), "作業ディレクトリ内 edit の明示 deny");
       allowed(await call(handler, "write", { path: "pi-tool-filter-deny-allow.txt" }), "deny と一致しない内部 write");
     } finally {
       writeFileSync(configPath, originalConfig);

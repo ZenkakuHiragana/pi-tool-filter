@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -18,19 +17,10 @@ import {
 
 export function registerPathTests(): void {
   test("Piフィルター v24 のパス役割と実行前判定", async () => {
-    assert.ok(existsSync(extensionPath), "展開後 index.ts が存在する");
-    assert.ok(existsSync(configPath), "展開後 config.jsonc が存在する");
+    assert.ok(existsSync(extensionPath), "index.ts が存在する");
+    assert.ok(existsSync(configPath), "試験用の pi-tool-filter.jsonc が存在する");
 
     const originalConfig = readFileSync(configPath, "utf8");
-    const managedExtension = readFileSync("dot_pi/agent/extensions/pi-tool-filter/index.ts", "utf8");
-    const runtimeExtension = readFileSync(extensionPath, "utf8");
-    assert.equal(runtimeExtension, managedExtension, "展開後index.tsが管理ソースと一致する");
-    const renderedConfig = execFileSync(
-      "chezmoi",
-      ["execute-template", "--file", "dot_pi/agent/extensions/pi-tool-filter/config.jsonc.tmpl"],
-      { cwd, encoding: "utf8" },
-    );
-    assert.equal(renderedConfig, originalConfig, "展開後config.jsoncがテンプレート出力と一致する");
     const baseConfig = readConfig();
     const outside = join(homedir(), "pi-tool-filter-v24-never-created.txt");
     const outsideDirectory = join(homedir(), "pi-tool-filter-v24-directory-never-created");

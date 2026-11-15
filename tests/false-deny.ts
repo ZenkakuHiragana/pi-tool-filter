@@ -7,7 +7,7 @@ import { allowed, blocked, call, configPath, handlerFor, readConfig, type Filter
 
 type Bash = (command: string) => Promise<FilterResult | undefined>;
 
-// 作業ディレクトリ内の書き込みに使う既存のディレクトリとファイルには、リポジトリで管理しているもの（dot_pi、AGENTS.md）を使う。
+// 作業ディレクトリ内の書き込みに使う既存のディレクトリとファイルには、リポジトリで管理しているもの（tests、README.md）を使う。
 // 判定だけを行い、ファイルは作らない。editConfig を渡すと、配置済みの設定を変えた設定で判定する（最後に元へ戻す）。
 async function withHandler(run: (bash: Bash) => Promise<void>, editConfig?: (config: any) => void): Promise<void> {
   const originalConfig = readFileSync(configPath, "utf8");
@@ -41,18 +41,18 @@ export function registerFalseDenyTests(): void {
       allowed(await bash("timeout 5 cp ~/pi-tool-filter-fd-src $O"), "値を取るラッパーの内側の変数の宛先");
       allowed(await bash("xargs cp ~/pi-tool-filter-fd-src $O"), "xargs の内側の変数の宛先");
       allowed(await bash("find . -maxdepth 0 -exec cp ~/pi-tool-filter-fd-src $O \\;"), "find -exec の内側の変数の宛先");
-      blocked(await bash("cp AGENTS.md ~/pi-tool-filter-fd-x"), "静的な外部の宛先");
-      blocked(await bash("sudo cp AGENTS.md ~/pi-tool-filter-fd-x"), "ラッパーの内側の静的な外部の宛先");
+      blocked(await bash("cp README.md ~/pi-tool-filter-fd-x"), "静的な外部の宛先");
+      blocked(await bash("sudo cp README.md ~/pi-tool-filter-fd-x"), "ラッパーの内側の静的な外部の宛先");
       blocked(await bash("sudo $X rm -rf ~/pi-tool-filter-fd-x"), "ラッパーの直後の変数は内側のコマンド名にしない");
       const source = await bash('cp ~/.ssh/id_rsa "$O/x"');
       blocked(source, "読み取りを拒否したコピー元");
       assert.match(String(source?.reason), /設定ファイルの拒否 Glob/, "コピー元は読み取りとして判定する");
-      blocked(await bash("cp -t ~ AGENTS.md"), "-t で渡す外部の宛先");
-      blocked(await bash("cp -rt ~ dot_pi"), "短いオプションをまとめた -t で渡す外部の宛先");
-      blocked(await bash("cp --target-directory ~/pi-tool-filter-fd-dir AGENTS.md"), "--target-directory で渡す外部の宛先");
-      allowed(await bash("cp -t dot_pi AGENTS.md"), "-t で渡す作業ディレクトリ内の宛先");
-      outside(await bash("cp -Stest AGENTS.md ~/pi-tool-filter-fd-x"), "-S の値の中の t は -t と読まない");
-      outside(await bash("cp -S .bak AGENTS.md ~/pi-tool-filter-fd-x"), "-S の値を別の語で渡す形");
+      blocked(await bash("cp -t ~ README.md"), "-t で渡す外部の宛先");
+      blocked(await bash("cp -rt ~ tests"), "短いオプションをまとめた -t で渡す外部の宛先");
+      blocked(await bash("cp --target-directory ~/pi-tool-filter-fd-dir README.md"), "--target-directory で渡す外部の宛先");
+      allowed(await bash("cp -t tests README.md"), "-t で渡す作業ディレクトリ内の宛先");
+      outside(await bash("cp -Stest README.md ~/pi-tool-filter-fd-x"), "-S の値の中の t は -t と読まない");
+      outside(await bash("cp -S .bak README.md ~/pi-tool-filter-fd-x"), "-S の値を別の語で渡す形");
     });
   });
 
@@ -81,13 +81,13 @@ export function registerFalseDenyTests(): void {
 
   test("移動先が静的でない cd の後の相対の cd は追跡しない", async () => {
     await withHandler(async (bash) => {
-      allowed(await bash("D=dot_pi; cd $D && cd .. && rm -rf pi-tool-filter-fd-p"), "変数の cd の後の cd ..");
+      allowed(await bash("D=tests; cd $D && cd .. && rm -rf pi-tool-filter-fd-p"), "変数の cd の後の cd ..");
       allowed(await bash('cd "$D/sub" && cd .. && rm -rf pi-tool-filter-fd-p'), "引用符付きの変数の cd の後の cd ..");
       allowed(await bash("cd - && cd .. && rm -rf pi-tool-filter-fd-p"), "cd - の後の cd ..");
       // 受け入れた帰結: 間の cd .. を抜いた形（D=/; cd $D && rm -rf etc）は修正前から許可されている。
       allowed(await bash("D=/; cd $D && rm -rf etc"), "変数の cd の後の相対パス（修正前から許可）");
       allowed(await bash("D=/; cd $D && cd .. && rm -rf etc"), "変数の cd の後の cd .. の後の相対パス");
-      outside(await bash("cd dot_pi && cd .. && cd .. && rm -rf pi-tool-filter-fd-p"), "静的な cd は追跡する");
+      outside(await bash("cd tests && cd .. && cd .. && rm -rf pi-tool-filter-fd-p"), "静的な cd は追跡する");
       outside(await bash("cd $D && cd ~ && rm -rf pi-tool-filter-fd-p"), "絶対パスへ cd した後は追跡を再開する");
       outside(await bash("cd $D && cd .. && rm -rf ~/pi-tool-filter-fd-p"), "絶対パスの書き込み先は判定する");
       // 据え置いても、作業ディレクトリの外への相対パスは拒否する（据え置きの有無は上の allowed で確かめる）。
@@ -97,9 +97,9 @@ export function registerFalseDenyTests(): void {
 
   test("引用符内の空白をコマンド Glob の区切りとして扱わない", async () => {
     await withHandler(async (bash) => {
-      allowed(await bash('grep -n "a / b" AGENTS.md'), "二重引用符内の ` / `");
-      allowed(await bash("rg -n 'a / b' AGENTS.md"), "単一引用符内の ` / `");
-      allowed(await bash('sudo grep -n "a / b" AGENTS.md'), "ラッパーの内側の引用符内の ` / `");
+      allowed(await bash('grep -n "a / b" README.md'), "二重引用符内の ` / `");
+      allowed(await bash("rg -n 'a / b' README.md"), "単一引用符内の ` / `");
+      allowed(await bash('sudo grep -n "a / b" README.md'), "ラッパーの内側の引用符内の ` / `");
       blocked(await bash("grep -r foo / -n"), "引数の /");
       blocked(await bash('grep -rn "foo" /'), "末尾の引数の /");
       blocked(await bash('"/mnt/c/Program Files/dotnet/dotnet.exe" push origin'), "引用符を含む拒否 Glob");
@@ -108,7 +108,7 @@ export function registerFalseDenyTests(): void {
       blocked(await bash('watch -n 2 "git push origin"'), "オプション付きの watch が実行する文字列");
       blocked(await bash('parallel "git push origin" ::: x'), "parallel が実行する文字列");
       blocked(await bash('watch "echo a; git push origin"'), "watch が実行する文字列の中の後ろのコマンド");
-      blocked(await bash('grep -n "a / b" AGENTS.md && echo "'), "構文を解析できない入力は引用符を解釈せずに照合する");
+      blocked(await bash('grep -n "a / b" README.md && echo "'), "構文を解析できない入力は引用符を解釈せずに照合する");
     });
   });
 
@@ -149,9 +149,9 @@ export function registerFalseDenyTests(): void {
       allowed(await bash("cd ~ && chmod -- +x ~/AppData/Local/Temp/opencode/pi-tool-filter-fd-x"), "chmod の -- の後の + で始まるモード");
       allowed(await bash("cd ~ && chmod -- -w ~/AppData/Local/Temp/opencode/pi-tool-filter-fd-x"), "chmod の -- の後の - で始まるモード");
       outside(await bash("env -u X -C ~ touch pi-tool-filter-fd-x"), "env -u の値の後の -C");
-      allowed(await bash("env -u X -C dot_pi touch pi-tool-filter-fd-x"), "env -u の値の後の作業ディレクトリ内の -C");
+      allowed(await bash("env -u X -C tests touch pi-tool-filter-fd-x"), "env -u の値の後の作業ディレクトリ内の -C");
       outside(await bash("echo a >& ~/pi-tool-filter-fd-x"), ">& の後のファイル");
-      allowed(await bash("echo a >& dot_pi/pi-tool-filter-fd-x"), ">& の後の作業ディレクトリ内のファイル");
+      allowed(await bash("echo a >& tests/pi-tool-filter-fd-x"), ">& の後の作業ディレクトリ内のファイル");
       allowed(await bash("echo a >&2"), ">& の後のファイル記述子");
       allowed(await bash("echo a 2>&1"), "ファイル記述子の複製");
       allowed(await bash("echo a 2>& ~/pi-tool-filter-fd-x"), "ファイル記述子を指定した >& はファイルを開かない");

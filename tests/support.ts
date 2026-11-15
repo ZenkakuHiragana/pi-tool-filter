@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
-import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
 
-export const cwd = resolve(process.cwd());
+// 拡張のディレクトリはこのリポジトリのルート。作業ディレクトリもここにして、テストを起動した場所に結果を左右させない。
+export const extensionDir = dirname(dirname(fileURLToPath(import.meta.url)));
+export const cwd = extensionDir;
+export const extensionPath = join(extensionDir, "index.ts");
+export const packagePath = join(extensionDir, "package.json");
+
+// Pi のエージェントのフォルダを一時フォルダにして、拡張が getAgentDir() から読む設定を試験用のものにする。
+// 本物の ~/.pi/agent には触れない。基準の設定は tests/config.jsonc。
+const agentDir = mkdtempSync(join(tmpdir(), "pi-tool-filter-agent-"));
+process.env.PI_CODING_AGENT_DIR = agentDir;
+process.on("exit", () => rmSync(agentDir, { recursive: true, force: true }));
+export const configPath = join(agentDir, "pi-tool-filter.jsonc");
+writeFileSync(configPath, readFileSync(join(extensionDir, "tests", "config.jsonc"), "utf8"));
 
 export function gitBashPath(value: string): string {
   const normalized = value.replaceAll("\\", "/");
@@ -12,25 +25,6 @@ export function gitBashPath(value: string): string {
   assert.ok(match, `Windows絶対パスが必要: ${value}`);
   return `/${match[1].toLowerCase()}${match[2] ?? "/"}`;
 }
-export const extensionDir = join(homedir(), ".pi", "agent", "extensions", "pi-tool-filter");
-export const extensionPath = join(extensionDir, "index.ts");
-export const configPath = join(extensionDir, "config.jsonc");
-export const packagePath = join(extensionDir, "package.json");
-export const lockPath = join(extensionDir, "package-lock.json");
-// Pi の管理された配置（~/.pi/agent/install/）で、今使っている版。
-const piInstall = join(homedir(), ".pi", "agent", "install");
-export const loaderPath = join(
-  piInstall,
-  "releases",
-  readFileSync(join(piInstall, "current-version"), "utf8").trim(),
-  "node_modules",
-  "@earendil-works",
-  "pi-coding-agent",
-  "dist",
-  "core",
-  "extensions",
-  "loader.js",
-);
 
 export function stripJsonComments(source: string): string {
   let result = "";
@@ -87,8 +81,8 @@ export function readConfig(): any {
 
 export async function handlerFor(config: any, extensionEntryPath = extensionPath): Promise<any> {
   writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
-  const { loadExtensions } = await import(pathToFileURL(loaderPath).href);
-  const loaded = await loadExtensions([extensionEntryPath], cwd);
+  // Pi の公開 API で、実際の起動と同じ探索と読み込みを通す。agentDir の extensions は空なので、指定した拡張だけが読み込まれる。
+  const loaded = await discoverAndLoadExtensions([extensionEntryPath], cwd, agentDir);
   assert.deepEqual(loaded.errors, [], "Pi拡張の読み込みに失敗");
   assert.equal(loaded.extensions.length, 1, "Pi拡張が1件読み込まれる");
   const handlers = loaded.extensions[0].handlers.get("tool_call") ?? [];
@@ -116,7 +110,7 @@ export function blocked(result: FilterResult | undefined, label: string): void {
 
 
 export function productionSourceNames(): string[] {
-  return readdirSync("dot_pi/agent/extensions/pi-tool-filter")
+  return readdirSync(extensionDir)
     .filter((name) => name.endsWith(".ts") && name !== "index.test.ts")
     .sort();
 }

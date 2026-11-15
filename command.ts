@@ -5,7 +5,7 @@ import { findCommandNodes } from "./parser.ts";
 import { TOOL_SPECS } from "./tool-specs.ts";
 import type { ToolSpec, TargetSelector } from "./tool-specs.ts";
 import type { Binding, ShellEnvironment } from "./shell-value.ts";
-import { UNKNOWN } from "./shell-value.ts";
+import { UNKNOWN, containsUnknown } from "./shell-value.ts";
 import {
   block,
   globToRegExp,
@@ -883,9 +883,11 @@ const BASH_LONG_VALUE_OPTIONS = new Set(["--rcfile", "--init-file"]);
 // オプションは -- か - か、オプションでない最初の語で終わる。operandIndex はその最初の語の位置。
 // -c があれば operandIndex の語が本文、その次が $0、残りが位置引数。-s か operand が無ければ標準入力が本文で、operand から後は位置引数。
 // それ以外は operand がスクリプトファイルで、残りが位置引数。
-export function bashInvocation(args: readonly string[]): { command: boolean; stdin: boolean; operandIndex: number } {
+// noexec は、シェルがコマンドを読むだけで実行しないこと（-n、-o noexec）を表す。+n と +o noexec は元に戻す。
+export function bashInvocation(args: readonly string[]): { command: boolean; stdin: boolean; noexec: boolean; operandIndex: number } {
   let command = false;
   let stdin = false;
+  let noexec = false;
   let index = 0;
   for (; index < args.length; index += 1) {
     const value = args[index];
@@ -893,16 +895,22 @@ export function bashInvocation(args: readonly string[]): { command: boolean; std
     if (BASH_LONG_VALUE_OPTIONS.has(value)) { index += 1; continue; }
     if (value.startsWith("--")) continue;
     if (value.length > 1 && (value.startsWith("-") || value.startsWith("+"))) {
+      const enabling = value.startsWith("-");
       for (const flag of value.slice(1)) {
-        if (value.startsWith("-") && flag === "c") command = true;
-        if (value.startsWith("-") && flag === "s") stdin = true;
-        if (flag === "o" || flag === "O") index += 1;
+        if (enabling && flag === "c") command = true;
+        if (enabling && flag === "s") stdin = true;
+        if (flag === "n") noexec = enabling;
+        if (flag === "o" || flag === "O") {
+          // o の値はシェルオプションの名前で、noexec だけが実行の有無を変える。O は shopt で noexec を持たない。
+          if (flag === "o" && /^noexec$/i.test(args[index + 1] ?? "")) noexec = enabling;
+          index += 1;
+        }
       }
       continue;
     }
     break;
   }
-  return { command, stdin: !command && (stdin || index >= args.length), operandIndex: index };
+  return { command, stdin: !command && (stdin || index >= args.length), noexec, operandIndex: index };
 }
 
 export function extractShellBody(parts: CommandParts): string | undefined {
@@ -910,6 +918,23 @@ export function extractShellBody(parts: CommandParts): string | undefined {
   const invocation = bashInvocation(parts.args);
   return invocation.command ? parts.args[invocation.operandIndex] : undefined;
 }
+
+// シェルが本文を実行しないこと（noexec）を、起動オプションから決める。
+// -n は後ろの +n や +o noexec で解除される。値の分からない語がオプションの位置にあると、その語が +n などになって
+// -n が解除されうるので、その場合は実行しないと読まない（本文の見落としを避ける）。
+export function shellNoexec(parts: CommandParts): boolean {
+  if (!BASH_SHELL_NAMES.has(commandBasename(parts.name))) return false;
+  if (!bashInvocation(parts.args).noexec) return false;
+  const words = parts.argsWithExpansions ?? parts.args;
+  const invocation = bashInvocation(words);
+  // オプションの並びに値の分からない語があれば、それが +n などになって -n が解除されうる。
+  if (words.slice(0, Math.min(invocation.operandIndex, words.length)).some((value) => containsUnknown(value))) return false;
+  // オプションの並びの直後の語も、値の分からない語ならばオプションとして読まれうる
+  // （bash は -c の値も起動オプションの並びから読む。bash -n -c +n 'cmd' は cmd を実行する）。
+  const operand = words[invocation.operandIndex];
+  return operand === undefined || !operand.startsWith(UNKNOWN);
+}
+
 // 入れ子のコマンド（ラッパー、xargs、find -exec の内側）の CommandParts。
 // nestedArgs は外側の args から、nestedWords は外側の argsWithExpansions から、同じ規則で取り出した内側の語の並びである。
 // 引用符のない変数展開があると、オプションの値として読み飛ばす語がずれうるため（sudo $X rm ... など）、

@@ -1795,13 +1795,19 @@ export async function walkText(text: string, ctx: InspectContext, state: ShellSt
 // bash のテキストを、継承した環境と位置引数（と $0）で起動したシェルとして検査する。
 // 非対話の bash は、本文の前に BASH_ENV のファイルを読む。このコマンドの中で BASH_ENV を設定したとき（Pi が bash を起動するときの値と違うとき）は、
 // そのファイルを source してから本文を検査する（Pi の環境の BASH_ENV は、Pi が起動する bash も読むもので、このフィルターは検査しない）。
-export async function inspectBashText(text: string, ctx: InspectContext, cwd: string, environment: ShellEnvironment, positional: readonly string[], arg0: readonly string[] = [UNKNOWN]): Promise<Decision | undefined> {
-  // 候補が複数なら、どれかを読む（分岐の両側として歩く）。未設定・空・値の分からない候補は、何も読まない分岐にする。
-  // BASH_ENV のファイル名は PATH から探さないので、/ を含まない名前は ./ を付けて source する（source は PATH から探すため）。
-  const candidates = ctx.remote ? [] : [...new Set((environment.get("BASH_ENV")?.candidates ?? []).map((candidate) => candidate?.[0]))];
+// 非対話の bash が本文の前に読む BASH_ENV のファイル。候補ごとに、読まない（値が無い・空・値が分からない・Pi の環境の BASH_ENV と同じ）ときは undefined。
+// BASH_ENV のファイル名は PATH から探さないので、/ を含まない名前は ./ を付けて source する（source は PATH から探すため）。
+export function bashEnvFiles(environment: ShellEnvironment, cwd: string, ctx: InspectContext): Array<string | undefined> {
+  if (ctx.remote) return [];
   // Pi の環境の BASH_ENV と同じファイル（Pi が起動する bash も読むもの）は検査しない。同じ文字でも、cd した後の相対名は別のファイル。
   const piBashEnv = process.env.BASH_ENV ? resolveShellPath(process.env.BASH_ENV, ctx.boundaryCwd) : undefined;
-  const sources = candidates.map((value) => value === undefined || value === "" || containsUnknown(value) || resolveShellPath(value, cwd) === piBashEnv
+  return [...new Set((environment.get("BASH_ENV")?.candidates ?? []).map((candidate) => candidate?.[0]))]
+    .map((value) => value === undefined || value === "" || containsUnknown(value) || resolveShellPath(value, cwd) === piBashEnv ? undefined : value);
+}
+
+export async function inspectBashText(text: string, ctx: InspectContext, cwd: string, environment: ShellEnvironment, positional: readonly string[], arg0: readonly string[] = [UNKNOWN]): Promise<Decision | undefined> {
+  // 候補が複数なら、どれかを読む（分岐の両側として歩く）。読まない候補は、何も読まない分岐にする。
+  const sources = bashEnvFiles(environment, cwd, ctx).map((value) => value === undefined
     ? ":"
     : ". '" + (/[\\/]/.test(value) ? value : "./" + value).replaceAll("'", "'\\''") + "'");
   const distinct = [...new Set(sources)];

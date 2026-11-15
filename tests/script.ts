@@ -226,4 +226,55 @@ export function registerScriptTests(): void {
     }
   });
 
+  // -n / -o noexec のシェルはコマンドを読むだけで実行しない。bash は -n のとき、本文のコマンド置換も実行しない（BASH_ENV のファイルは読む）。
+  // 実行しない本文をコマンドの規則に当てないことと、実行に変わりうる形（+n の解除、値の分からない語がオプションの位置にある場合）と、
+  // シェルを起動する側の処理はこれまで通り判定することを確かめる。
+  test("シェルの -n / -o noexec は本文を実行しない", async () => {
+    const originalConfig = readFileSync(configPath, "utf8");
+    const config = readConfig();
+    config.bash.deny.push("git push *", "git -C * reset --hard *");
+    const handler = await handlerFor(config);
+    // 同じコマンドで書いたスクリプト。判定だけを行うので、実際のファイルは作らない。
+    const pushed = "cat > noexec-script-never-created.sh <<'EOF'\ngit push\nEOF\n";
+    const resetting = "cat > noexec-reset-never-created.sh <<'EOF'\ngit_in() { git -C \"$install_dir\" \"$@\"; }\ngit_in reset --hard \"$new\"\nEOF\n";
+    const script = "noexec-script-never-created.sh";
+    const resetScript = "noexec-reset-never-created.sh";
+    try {
+      allowed(await call(handler, "bash", { command: pushed + "bash -n " + script }), "-n のスクリプトは実行しない");
+      allowed(await call(handler, "bash", { command: pushed + "bash -o noexec " + script }), "-o noexec のスクリプトは実行しない");
+      allowed(await call(handler, "bash", { command: pushed + "sh -ne " + script }), "まとめた -ne も実行しない");
+      allowed(await call(handler, "bash", { command: pushed + "env bash -n " + script }), "ラッパーの内側の -n も実行しない");
+      allowed(await call(handler, "bash", { command: pushed + "bash -n " + script + " $X" }), "後ろの値の分からない位置引数は -n の読みを変えない");
+      allowed(await call(handler, "bash", { command: "bash -n -c 'git push'" }), "-n の -c 本文は実行しない");
+      allowed(await call(handler, "bash", { command: "bash -n -c 'echo $(git push)'" }), "実行しない本文の中のコマンド置換");
+      allowed(await call(handler, "bash", { command: "bash -n -s <<'EOF'\ngit push\nEOF" }), "-n の標準入力本文は実行しない");
+      allowed(await call(handler, "bash", { command: "printf 'git push\\n' | bash -n" }), "パイプで渡した -n の本文は実行しない");
+      allowed(await call(handler, "bash", { command: "bash -n -c 'git push; echo $X'" }), "実行しない本文に値の分からない語があっても -n の読みは変わらない");
+      const envWrite = "echo 'git push' > noexec-env-never-created.sh\n";
+      allowed(await call(handler, "bash", { command: envWrite + "BASH_ENV=noexec-env-never-created.sh bash -n -c :" }), "-n のシェルは BASH_ENV の中身を実行しない");
+      allowed(await call(handler, "bash", { command: resetting + "bash -n " + resetScript + " && echo ok" }), "関数の展開が拒否 Glob に当たるスクリプトの構文検査");
+      blocked(await call(handler, "bash", { command: pushed + "bash " + script }), "-n の無いスクリプトは実行するので拒否");
+      blocked(await call(handler, "bash", { command: pushed + "bash -x " + script }), "実行するオプションつきのスクリプトは拒否");
+      blocked(await call(handler, "bash", { command: pushed + "bash +n " + script }), "+n は noexec を解除するので実行として拒否");
+      blocked(await call(handler, "bash", { command: pushed + "bash -n +n " + script }), "後ろの +n が -n を打ち消す");
+      blocked(await call(handler, "bash", { command: "bash -o noexec +o noexec -c 'git push'" }), "+o noexec が -o noexec を打ち消す");
+      blocked(await call(handler, "bash", { command: "bash -c 'git push' -n" }), "本文の後の -n は $0 で、オプションではない");
+      blocked(await call(handler, "bash", { command: "bash -n $(printf +n) -c 'git push'" }), "値の分からない語が +n になると本文を実行する");
+      blocked(await call(handler, "bash", { command: "bash -n -c $(printf +n) 'git push'" }), "オプションの並びの後ろの値の分からない語も +n になりうる");
+      blocked(await call(handler, "bash", { command: "bash -n $X <<'EOF'\ngit push\nEOF" }), "値の分からない語が -n を解除しうる");
+      blocked(await call(handler, "bash", { command: "bash -n -c : $(git push)" }), "シェルを起動する側のコマンド置換は -n でも判定する");
+      blocked(await call(handler, "bash", { command: envWrite + "BASH_ENV=noexec-env-never-created.sh bash -c :" }), "実行するシェルは BASH_ENV を読む");
+      blocked(await call(handler, "bash", { command: "bash -n -c : < ~/.ssh/id_rsa" }), "-n でも起動する側の入力リダイレクトは判定する");
+      blocked(await call(handler, "bash", { command: "bash -n -c : > .git/out" }), "-n でも起動する側の出力リダイレクトは判定する");
+      blocked(await call(handler, "bash", { command: resetting + "bash " + resetScript }), "関数の展開が拒否 Glob に当たるスクリプトの実行");
+      blocked(await call(handler, "bash", { command: "bash -n ~/.bashrc" }), "-n でもスクリプトファイルの読み取りは判定する");
+      blocked(await call(handler, "bash", { command: "bash -n ~/.ssh/id_rsa" }), "-n でも拒否するパスの読み取りは拒否");
+      blocked(await call(handler, "bash", { command: "BASH_ENV=~/.ssh/id_rsa bash -n -c :" }), "-n でも読む BASH_ENV のファイルは読み取りを判定する");
+      blocked(await call(handler, "bash", { command: "BASH_ENV=~/.ssh/id_rsa bash -n -c ''" }), "-c の本文が空でも BASH_ENV の読み取りを判定する");
+      allowed(await call(handler, "bash", { command: "bash -n -c 'cat ~/.ssh/id_rsa'" }), "実行しない本文の中の読み取りは判定しない");
+    } finally {
+      writeFileSync(configPath, originalConfig);
+    }
+  });
+
 }

@@ -17,6 +17,7 @@ import {
   findNestedCommands,
   nestedCommandParts,
   parseXargsOptions,
+  shellNoexec,
   sshRemoteCommand,
   unwrapWrapper,
   xargsCommandArgs,
@@ -64,7 +65,7 @@ import { PARSER_UNAVAILABLE_REASON, getParser, treeHasSyntaxError } from "./pars
 import { block, gitBashTmpPath, gitBashTmpPathRoles, isStaticPathValue, pathRoleDecisions, resolveExistingPath, resolveShellPath, treeReadDecision } from "./path-policy.ts";
 import { UNKNOWN, containsUnknown, processEnvironment, type ShellEnvironment } from "./shell-value.ts";
 import { VirtualFs } from "./virtual-fs.ts";
-import { inspectBashText } from "./bash-walker.ts";
+import { bashEnvFiles, inspectBashText } from "./bash-walker.ts";
 
 // 入れ子の深さ（最上位のコマンドを 0 とし、入れ子の検査に入るたびに 1 足す）と、一回の検査で歩くコマンドの数の上限。
 // 文面にあるのに上限のせいで読めない部分を許可に流さないため、超えたら拒否する。
@@ -419,6 +420,8 @@ async function inspectStdinBody(body: string, effective: CommandParts, base: str
     // -c があれば -c の本文、スクリプトファイルがあればそのファイルを実行し、標準入力は本文にならない。
     const shell = bashInvocation(effective.args);
     if (!shell.stdin) return undefined;
+    // -n / -o noexec は標準入力を読むだけで実行しない。
+    if (shellNoexec(effective)) return undefined;
     // bash -s a b の a b は本文の位置引数。
     return inspectBashText(body, ctx, cwd, environment, effective.args.slice(shell.operandIndex), [commandBasename(effective.name)]);
   }
@@ -481,7 +484,8 @@ function powerShellOptionStop(args: readonly string[]): number {
 
 type ScriptLanguage = "bash" | "python" | "node" | "pwsh";
 // language が undefined のときは、パスで直接実行するファイル（シバンで決める）。
-type ScriptRun = { readonly path: string; readonly args: readonly string[]; readonly language: ScriptLanguage | undefined };
+// parseOnly は、シェルが -n / -o noexec でスクリプトを読むだけで実行しないことを表す（読み取りの判定は残す）。
+type ScriptRun = { readonly path: string; readonly args: readonly string[]; readonly language: ScriptLanguage | undefined; readonly parseOnly?: boolean };
 
 function scriptOperand(args: readonly string[], valueOptions: readonly string[]): { path: string; rest: readonly string[] } | undefined {
   const stop = interpreterOptionStop(args, valueOptions);
@@ -495,7 +499,7 @@ function scriptRun(parts: CommandParts): ScriptRun | undefined {
   if (BASH_SHELL_NAMES.has(name)) {
     const shell = bashInvocation(parts.args);
     if (shell.command || shell.stdin) return undefined;
-    return { path: parts.args[shell.operandIndex], args: parts.args.slice(shell.operandIndex + 1), language: "bash" };
+    return { path: parts.args[shell.operandIndex], args: parts.args.slice(shell.operandIndex + 1), language: "bash", parseOnly: shellNoexec(parts) };
   }
   if (PYTHON_NAMES.has(name)) {
     if (interpreterMode(parts.args, ["-c"], [], PYTHON_VALUE_OPTIONS) !== "file") return undefined;
@@ -578,6 +582,8 @@ async function inspectScriptText(language: ScriptLanguage, text: string, ctx: In
 async function inspectScriptFile(run: ScriptRun, ctx: InspectContext, cwd: string, invocation: Invocation): Promise<ToolCallEventResult | undefined> {
   const readDecision = checkPaths(gitBashTmpPathRoles([[run.path, "read"]]), cwd, ctx);
   if (readDecision) return readDecision;
+  // -n / -o noexec のシェルは、スクリプトを読むだけで実行しない。中身のコマンドは無いものとして扱う（読み取りは上で判定した）。
+  if (run.parseOnly) return undefined;
   if (ctx.remote || !isStaticPathValue(run.path)) return undefined;
   const absolute = resolveShellPath(run.path, cwd);
   // 同じファイルでも、渡す環境が違えば計算は同じではないので、印に環境を含める。
@@ -884,7 +890,8 @@ export async function inspectCommandParts(parts: CommandParts, ctx: InspectConte
     if (nestedDecision) return nestedDecision;
   }
   const shellBody = extractShellBody(parts);
-  if (shellBody) {
+  // -n / -o noexec のシェルは本文を読むだけで実行しないので、本文のコマンドは無いものとして扱う。
+  if (shellBody && !shellNoexec(parts)) {
     const nested = enterNested(ctx);
     if (isDecision(nested)) return nested;
     const { arg0, positional } = shellBodyArguments(parts);
@@ -892,6 +899,15 @@ export async function inspectCommandParts(parts: CommandParts, ctx: InspectConte
     if (nestedDecision) return nestedDecision;
   }
   const name = commandBasename(parts.name);
+  // -n / -o noexec のシェルは本文を実行しないが、非対話の bash は本文の前に BASH_ENV のファイルを読む。
+  // 中身は実行しないので、そのファイルの読み取りだけを判定する。
+  if (BASH_SHELL_NAMES.has(name) && shellNoexec(parts)) {
+    for (const file of bashEnvFiles(invocation.childEnv, cwd, ctx)) {
+      if (file === undefined) continue;
+      const envDecision = checkPaths(gitBashTmpPathRoles([[file, "read"]]), cwd, ctx);
+      if (envDecision) return envDecision;
+    }
+  }
   if (PYTHON_NAMES.has(name)) {
     const pythonBody = extractPythonBody(parts);
     if (pythonBody) {

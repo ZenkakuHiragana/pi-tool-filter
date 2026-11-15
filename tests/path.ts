@@ -54,7 +54,7 @@ export function registerPathTests(): void {
       );
 
       blocked(await call(handler, "bash", { command: "cat ~/.bashrc" }), "bash read path");
-      blocked(await call(handler, "bash", { command: 'cat "C:\\Users\\nanashi\\.ssh\\config"' }), "bash Windows read path");
+      blocked(await call(handler, "bash", { command: `cat "${join(homedir(), ".ssh", "config")}"` }), "bash Windows read path");
       blocked(await call(handler, "bash", { command: "sudo -u nobody -- cat ~/.bashrc" }), "sudo wrapper read path");
       blocked(await call(handler, "bash", { command: "env FOO=bar -- touch /tmp/pi-tool-filter-v24-never-created" }), "env wrapper write path");
       blocked(await call(handler, "bash", { command: "nice -n 5 touch /tmp/pi-tool-filter-v24-never-created" }), "nice wrapper write path");

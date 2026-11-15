@@ -1,16 +1,10 @@
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { FilterConfig, RuleConfig } from "./types.ts";
 
-const CONFIG_PATH = join(
-  homedir(),
-  ".pi",
-  "agent",
-  "extensions",
-  "pi-tool-filter",
-  "config.jsonc",
-);
+// プロジェクトの .pi/settings.json で上書きできないよう、Pi の settings.json ではなく専用のファイルに置く。
+const CONFIG_FILE_NAME = "pi-tool-filter.jsonc";
 
 const EMPTY_RULE: RuleConfig = { allow: [], deny: [] };
 
@@ -80,7 +74,7 @@ function readRule(value: unknown): RuleConfig {
 export function loadConfig(): FilterConfig | null {
   try {
     const parsed: unknown = JSON.parse(
-      stripJsonComments(readFileSync(CONFIG_PATH, "utf8")),
+      stripJsonComments(readFileSync(join(getAgentDir(), CONFIG_FILE_NAME), "utf8")),
     );
     if (!isRecord(parsed) || !isRecord(parsed.write)) return null;
     const write = parsed.write;

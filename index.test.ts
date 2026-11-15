@@ -19,6 +19,8 @@
 // - 判定中に試験対象のファイルやディレクトリを作らないこと、試験用設定を最後に復元すること
 // - 誤って拒否していた形（`cp`の変数の宛先、許可ルート自身、Git Bashの`/tmp`、移動先が静的でない`cd`の後の相対の`cd`、
 //   引用符内の空白とコマンドGlob）と、sshのリモートコマンド、`--`・`env -u`・`>&`の読み方
+// - 文面と実行前の環境で決まる値（環境変数、代入、for、glob、ブレース、cdの移動先、引用なしのheredoc、eval、関数、gitの-c、
+//   ディスクのスクリプトと同じコマンドで書いたファイル、パイプで渡すスクリプト、入れ子と上限）と、よく知られた読み取りコマンド
 //
 // このため、実行前に`npm install`で開発用の依存（Pi本体と解析依存）を入れ、PowerShellを利用できる必要がある。
 // リポジトリ内だけで完結する単体テストではなく、Pi拡張の実行時接続を含む安全な統合テストである。
@@ -29,6 +31,7 @@ import { registerPathTests } from "./tests/path.ts";
 import { registerReasonTests } from "./tests/reason.ts";
 import { registerScriptTests } from "./tests/script.ts";
 import { registerSpecTests } from "./tests/specs.ts";
+import { registerStaticValueTests } from "./tests/static-values.ts";
 import { registerWriteTests } from "./tests/write.ts";
 
 registerDependencyTests();
@@ -39,3 +42,4 @@ registerReasonTests();
 registerWriteTests();
 registerGlobTests();
 registerFalseDenyTests();
+registerStaticValueTests();

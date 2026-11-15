@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { CommandParts, FilterConfig, PathRole, PowerShellCommand } from "./types.ts";
 import {
@@ -6,15 +6,27 @@ import {
   checkBashValues,
   commandBasename,
   commandValues,
-  simpleCommandCandidates,
   sshRemoteCommand,
 } from "./command.ts";
-import { pathRoleDecisions, resolveExistingPath, isStaticPathValue } from "./path-policy.ts";
+import { block, hasExpansionCharacter, isStaticPathValue, resolveExistingPath } from "./path-policy.ts";
+import { PARSER_UNAVAILABLE_REASON } from "./parser.ts";
 
 export const POWER_SHELL_NAMES = new Set(["powershell", "powershell.exe", "pwsh", "pwsh.exe"]);
 
 // ssh のリモートコマンドを検査する関数。Bash の検査は inspector.ts が持つため、呼び出し元が渡す。
 export type RemoteCommandInspector = (remote: string) => Promise<ToolCallEventResult | undefined>;
+
+// PowerShell の本文の検査が使う、呼び出し元の判定。パスの判定（この検査の中で作られたリンクもたどる）と ssh のリモートコマンドの検査は inspector.ts が持つ。
+export type PowerShellHooks = {
+  readonly config: FilterConfig;
+  readonly checkPaths: (paths: ReadonlyArray<readonly [string, PathRole]>, cwd: string) => ToolCallEventResult | undefined;
+  readonly inspectRemote: RemoteCommandInspector;
+};
+
+// PowerShell のトークンは評価していないテキストなので、$ や ` を含むものは値が決まらない。
+function isStaticPowerShellValue(value: string): boolean {
+  return isStaticPathValue(value) && !hasExpansionCharacter(value);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -51,18 +63,18 @@ function powerShellArguments(args: readonly string[]): { positional: string[]; n
   const pathParameters = new Set(["-path", "-literalpath", "-destination", "-newname"]);
   for (let index = 0; index < args.length; index += 1) {
     const value = powerShellTokenText(args[index]);
-    if (!value.startsWith("-")) { if (isStaticPathValue(value)) positional.push(value); continue; }
+    if (!value.startsWith("-")) { if (isStaticPowerShellValue(value)) positional.push(value); continue; }
     const match = value.match(/^(--?[A-Za-z][A-Za-z0-9-]*)(?::|=)?(.*)$/);
     if (!match) continue;
     const name = match[1].toLowerCase();
     const inline = powerShellTokenText(match[2]);
     if (inline) {
-      if (pathParameters.has(name) && isStaticPathValue(inline)) named.set(name, [...(named.get(name) ?? []), inline]);
+      if (pathParameters.has(name) && isStaticPowerShellValue(inline)) named.set(name, [...(named.get(name) ?? []), inline]);
       continue;
     }
     const next = args[index + 1] === undefined ? undefined : powerShellTokenText(args[index + 1]);
     if (!POWER_SHELL_SWITCHES.has(name) && next && !next.startsWith("-")) {
-      if (pathParameters.has(name) && isStaticPathValue(next)) named.set(name, [...(named.get(name) ?? []), next]);
+      if (pathParameters.has(name) && isStaticPowerShellValue(next)) named.set(name, [...(named.get(name) ?? []), next]);
       index += 1;
     }
   }
@@ -98,7 +110,7 @@ function powerShellWorkingDirectory(command: PowerShellCommand, cwd: string): st
   if (!POWER_SHELL_READ_COMMANDS.has(name) || !["set-location", "cd", "chdir", "sl"].includes(name)) return cwd;
   const { positional, named } = powerShellArguments(command.elements.slice(1));
   const pathValue = [...(named.get("-path") ?? []), ...(named.get("-literalpath") ?? []), ...positional][0];
-  return pathValue && isStaticPathValue(pathValue) ? resolveExistingPath(pathValue, cwd) : cwd;
+  return pathValue && isStaticPowerShellValue(pathValue) ? resolveExistingPath(pathValue, cwd) : cwd;
 }
 
 // pwsh の -WorkingDirectory オプション。起動時の実行 cwd を置き換えるため、
@@ -122,17 +134,15 @@ export function powershellWorkingDirectoryOption(parts: CommandParts): string | 
 export async function inspectPowerShellCommandText(
   commandText: string,
   parts: CommandParts,
-  config: FilterConfig,
   cwd: string,
-  boundaryCwd: string,
-  inspectRemote: RemoteCommandInspector,
+  hooks: PowerShellHooks,
 ): Promise<ToolCallEventResult | undefined> {
   const psWorkingDirectory = powershellWorkingDirectoryOption(parts);
   const psCwd = psWorkingDirectory ? resolveExistingPath(psWorkingDirectory, cwd) : cwd;
   const body = extractPowerShellBody(commandText);
-  if (body) return checkPowerShellBody(body, config, psCwd, boundaryCwd, inspectRemote);
+  if (body) return checkPowerShellBody(body, psCwd, hooks);
   const encoded = extractPowerShellEncodedBody(commandText);
-  if (encoded) return checkPowerShellBody(encoded, config, psCwd, boundaryCwd, inspectRemote);
+  if (encoded) return checkPowerShellBody(encoded, psCwd, hooks);
   return undefined;
 }
 
@@ -160,12 +170,57 @@ export function extractPowerShellEncodedBody(command: string): string | undefine
   return undefined;
 }
 
-function runPowerShellParser(body: string): PowerShellCommand[] | null {
+// PowerShell の構文解析の結果（本文ごとに一度だけ解析する。ループの各周で同じ本文を解析し直さない）。
+// 解析できなかったとき（null）は覚えない（一時的な失敗を、後の呼び出しへ持ち越さない）。
+const powerShellParseCache = new Map<string, PowerShellCommand[]>();
+
+// 本文の中のコマンド。構文の誤りがあれば PowerShell は本文を実行しないので、コマンドは無い（空）。
+// 解析器（pwsh / powershell）を起動できない、時間切れ、出力を読めないときは null（呼び出し側が拒否する）。
+async function runPowerShellParser(body: string): Promise<PowerShellCommand[] | null> {
+  const cached = powerShellParseCache.get(body);
+  if (cached !== undefined) return cached;
+  const result = await parsePowerShellBody(body);
+  if (result === null) return null;
+  if (powerShellParseCache.size >= 256) powerShellParseCache.clear();
+  powerShellParseCache.set(body, result);
+  return result;
+}
+
+// 解析器のプロセスを起動して待つ（同期で起動すると、その間 Pi のイベントループが止まる）。
+function runProcess(executable: string, args: readonly string[], input: string): Promise<{ status: number | null; stdout: string; missing: boolean; failed: boolean }> {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let settled = false;
+    const finish = (value: { status: number | null; stdout: string; missing: boolean; failed: boolean }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const child = spawn(executable, args, { windowsHide: true });
+    const timer = setTimeout(() => {
+      child.kill();
+      finish({ status: null, stdout, missing: false, failed: true });
+    }, 3000);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdout.length > 1024 * 1024) { child.kill(); finish({ status: null, stdout, missing: false, failed: true }); }
+    });
+    child.on("error", (error: NodeJS.ErrnoException) => finish({ status: null, stdout, missing: error.code === "ENOENT", failed: true }));
+    child.on("close", (status) => finish({ status, stdout, missing: false, failed: false }));
+    child.stdin.on("error", () => { /* 起動に失敗したときの書き込みの失敗は、error / close で扱う */ });
+    child.stdin.end(input);
+  });
+}
+
+async function parsePowerShellBody(body: string): Promise<PowerShellCommand[] | null> {
   const parserCommand = "$inputText = [Console]::In.ReadToEnd(); $tokens = $null; $errors = $null; $ast = [System.Management.Automation.Language.Parser]::ParseInput($inputText, [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { exit 2 }; @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { [pscustomobject]@{ text=$_.Extent.Text; elements=@($_.CommandElements | ForEach-Object { $_.Extent.Text }) } }) | ConvertTo-Json -Compress";
   for (const executable of ["pwsh", "pwsh.exe", "powershell", "powershell.exe"]) {
-    const result = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-Command", parserCommand], { input: body, encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 3000, windowsHide: true });
-    if (result.error && (result.error as NodeJS.ErrnoException).code === "ENOENT") continue;
-    if (result.error || result.status !== 0) return null;
+    const result = await runProcess(executable, ["-NoProfile", "-NonInteractive", "-Command", parserCommand], body);
+    if (result.missing) continue;
+    if (!result.failed && result.status === 2) return [];
+    if (result.failed || result.status !== 0) return null;
     try { return parsePowerShellCommands(JSON.parse(result.stdout.trim() || "[]")); } catch { return null; }
   }
   return null;
@@ -173,24 +228,23 @@ function runPowerShellParser(body: string): PowerShellCommand[] | null {
 
 export async function checkPowerShellBody(
   body: string,
-  config: FilterConfig,
   cwd: string,
-  boundaryCwd: string,
-  inspectRemote: RemoteCommandInspector,
+  hooks: PowerShellHooks,
 ): Promise<ToolCallEventResult | undefined> {
-  const parsed = runPowerShellParser(body);
-  if (!parsed) return checkBashValues(simpleCommandCandidates(body).flatMap(commandValues), config);
+  const parsed = await runPowerShellParser(body);
+  // 解析器が使えない状態は起きてはいけないので、簡易な検査で代えずに拒否する。
+  if (!parsed) return block(PARSER_UNAVAILABLE_REASON);
   let currentCwd = cwd;
   for (const command of parsed) {
-    const commandDecision = checkBashValues(commandValues(command.text), config);
+    const commandDecision = checkBashValues(commandValues(command.text), hooks.config);
     if (commandDecision) return commandDecision;
     // ssh のリモートコマンドは、Bash の ssh と同じく入れ子のコマンドとして検査する。
     if (SSH_NAMES.has(commandBasename(powerShellTokenText(command.elements[0] ?? "")))) {
       const remote = sshRemoteCommand(command.elements.slice(1).map(powerShellTokenText));
-      const remoteDecision = remote ? await inspectRemote(remote) : undefined;
+      const remoteDecision = remote ? await hooks.inspectRemote(remote) : undefined;
       if (remoteDecision) return remoteDecision;
     }
-    const pathDecision = pathRoleDecisions(powerShellPathRoles(command), currentCwd, config, boundaryCwd);
+    const pathDecision = hooks.checkPaths(powerShellPathRoles(command), currentCwd);
     if (pathDecision) return pathDecision;
     currentCwd = powerShellWorkingDirectory(command, currentCwd);
   }

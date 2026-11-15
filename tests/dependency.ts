@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -30,7 +31,7 @@ export function registerDependencyTests(): void {
     assert.equal(readFileSync(extensionPath, "utf8").includes("@gotgenes/pi-permission-system"), false, "別拡張を依存解決の起点にしない");
   });
 
-  test("Piフィルターの解析依存なし縮退経路", async () => {
+  test("Piフィルターの解析依存なしでは bash を拒否する", async (t) => {
     const originalConfig = readFileSync(configPath, "utf8");
     const temporaryDirectory = mkdtempSync(join(tmpdir(), "pi-tool-filter-degraded-"));
     const temporaryExtensionPath = join(temporaryDirectory, "index.ts");
@@ -39,22 +40,28 @@ export function registerDependencyTests(): void {
     copyProductionSources(temporaryDirectory);
 
     try {
+      // Node.js は親のフォルダの node_modules も探すので、一時フォルダの親に解析依存があると、この試験の前提（依存なし）が成り立たない。
+      try {
+        createRequire(temporaryExtensionPath).resolve("web-tree-sitter");
+        t.skip("一時フォルダの親から解析依存を読み込めるので、依存なしの状態を作れない");
+        return;
+      } catch {
+        // 読み込めない（依存なし）ので続ける。
+      }
       const handler = await handlerFor(readConfig(), temporaryExtensionPath);
       assert.equal(
         existsSync(join(temporaryDirectory, "node_modules")),
         false,
         "依存なしの一時拡張へnode_modulesを作成しない",
       );
-      blocked(await call(handler, "bash", { command: "git push" }), "解析依存なしの既存bash拒否Glob");
-      allowed(await call(handler, "bash", { command: "printf safe" }), "解析依存なしの安全なbash");
-      blocked(
-        await call(handler, "bash", { command: `printf safe > ${outsideShell}` }),
-        "解析依存なしの固定リダイレクトwrite",
-      );
-      allowed(
-        await call(handler, "bash", { command: `cp README.md ${outsideShell}` }),
-        "解析依存なしでは追加パス層を飛ばす",
-      );
+      // 構文解析器を読み込めない状態は起きてはいけないので、簡易な検査で代えずに、bash のコマンドをすべて拒否する。
+      for (const command of ["git push", "printf safe", `printf safe > ${outsideShell}`, `cp README.md ${outsideShell}`]) {
+        const result = await call(handler, "bash", { command });
+        blocked(result, "解析依存なしの bash: " + command);
+        assert.match(String(result?.reason), /構文解析器を読み込めない/, "解析依存なしの bash は構文解析器の理由で拒否される: " + command);
+      }
+      // bash 以外のツールの判定は構文解析器を使わない。
+      allowed(await call(handler, "read", { path: "README.md" }), "解析依存なしでも bash 以外のツールは判定する");
       assert.equal(existsSync(outside), false, "縮退判定中に外部試験対象を作成しない");
     } finally {
       writeFileSync(configPath, originalConfig);

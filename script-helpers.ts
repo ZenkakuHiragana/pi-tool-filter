@@ -1,6 +1,7 @@
 import type { BashNode, CommandParts, InterpreterMode, PathRole, ScriptCallTarget } from "./types.ts";
 import { commandBasename } from "./command.ts";
 import { isStaticPathValue, resolveExistingPath } from "./path-policy.ts";
+import { UNKNOWN } from "./shell-value.ts";
 
 export const PYTHON_NAMES = new Set(["python", "python3", "py"]);
 export const NODE_NAMES = new Set(["node", "nodejs"]);
@@ -16,15 +17,19 @@ export const NODE_FORK_NAME = "fork";
 
 // ---- スクリプト本文の抽出と復元（python / node / PowerShell -EncodedCommand / heredoc） ----
 
+// インタープリタのよく使う値付きオプション。その値をスクリプトファイルと取り違えない（bash は command.ts の bashInvocation）。
+// 宣言していない値付きオプションの値はスクリプトファイルとして扱い、その奥の -c / -e / -m は検査しない。
+export const PYTHON_VALUE_OPTIONS = ["-W", "-X", "--check-hash-based-pycs"] as const;
+export const NODE_VALUE_OPTIONS = ["-r", "--require", "--import", "--loader", "--experimental-loader", "--input-type", "--report-dir", "--report-directory", "--conditions", "-C", "--title", "--env-file", "--inspect-port", "--redirect-warnings", "--diagnostic-dir", "--icu-data-dir", "--openssl-config", "--stack-size"] as const;
+
 // python / node 等の実行時オプション走査の終端。最初のオプションでない引数
 // （スクリプトファイル）が現れると、それ以降の -c / -e / -m はスクリプトの
 // 引数であり、インライン本文やモジュール実行としては扱わない。
-// 値付きオプションはここでは解釈せず、その値をスクリプトファイルとして扱う。
-// その奥の -c / -e / -m は検査されず、別の拒否条件がなければ許可される。
-export function interpreterOptionStop(args: readonly string[]): number {
+export function interpreterOptionStop(args: readonly string[], valueOptions: readonly string[] = []): number {
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
     if (value === "--") return index;
+    if (valueOptions.includes(value)) { index += 1; continue; }
     if (value.startsWith("-")) continue;
     return index;
   }
@@ -33,13 +38,13 @@ export function interpreterOptionStop(args: readonly string[]): number {
 
 // インタープリターの実行モード。最初に現れた本文源（-c / -m / - / ファイル）が勝つ。
 // python / node の CLI は -c・-m・ファイル・-（stdin）のうち先に来たものが本文源になり、
-// 残りは argv として渡る。値付きオプションは解釈せず、その値をファイルとして先に扱うため、
-// その奥のフラグは検査されない。
-export function interpreterMode(args: readonly string[], inlineFlags: readonly string[], stdinFlags: readonly string[] = []): InterpreterMode {
+// 残りは argv として渡る。
+export function interpreterMode(args: readonly string[], inlineFlags: readonly string[], stdinFlags: readonly string[] = [], valueOptions: readonly string[] = []): InterpreterMode {
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
     if (value === "--") return "file";
     if (value === "-") return "stdin";
+    if (valueOptions.includes(value)) { index += 1; continue; }
     if (inlineFlags.some((flag) => value === flag || value.startsWith(flag))) return "inline";
     if (value === "-m" || value.startsWith("-m")) return "module";
     if (stdinFlags.some((flag) => value === flag)) return "stdin";
@@ -52,6 +57,8 @@ export function interpreterMode(args: readonly string[], inlineFlags: readonly s
 export function pythonBodyFromInline(args: readonly string[]): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
+    // 値付きオプションの値（python -W -c の -c）を本文の指定と取り違えない。
+    if ((PYTHON_VALUE_OPTIONS as readonly string[]).includes(value)) { index += 1; continue; }
     if (value === "-c") return args[index + 1];
     const combined = value.match(/^-c([\s\S]+)$/);
     if (combined) return combined[1];
@@ -62,6 +69,7 @@ export function pythonBodyFromInline(args: readonly string[]): string | undefine
 export function nodeBodyFromInline(args: readonly string[]): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
+    if ((NODE_VALUE_OPTIONS as readonly string[]).includes(value)) { index += 1; continue; }
     if (value === "-e" || value === "--eval" || value === "-p" || value === "--print") return args[index + 1];
     const combined = value.match(/^(-e|--eval|-p|--print)([\s\S]+)$/);
     if (combined) return combined[2].replace(/^=/, ""); // `--eval=<本文>` の = を除去する
@@ -71,13 +79,13 @@ export function nodeBodyFromInline(args: readonly string[]): string | undefined 
 
 export function extractPythonBody(parts: CommandParts): string | undefined {
   if (!PYTHON_NAMES.has(commandBasename(parts.name))) return undefined;
-  if (interpreterMode(parts.args, ["-c"]) !== "inline") return undefined;
+  if (interpreterMode(parts.args, ["-c"], [], PYTHON_VALUE_OPTIONS) !== "inline") return undefined;
   return pythonBodyFromInline(parts.args);
 }
 
 export function extractNodeBody(parts: CommandParts): string | undefined {
   if (!NODE_NAMES.has(commandBasename(parts.name))) return undefined;
-  if (interpreterMode(parts.args, ["-e", "--eval", "-p", "--print"]) !== "inline") return undefined;
+  if (interpreterMode(parts.args, ["-e", "--eval", "-p", "--print"], [], NODE_VALUE_OPTIONS) !== "inline") return undefined;
   return nodeBodyFromInline(parts.args);
 }
 
@@ -148,12 +156,12 @@ export function jsStringValue(node: BashNode): string | undefined {
   return unescapeCommon(text.slice(1, -1), "js");
 }
 
-// argv 要素を再構成トークンへ変換する。シェルが構文として解釈し得る文字
-// （空白・展開・メタ文字）を含む要素は任意一致 `*` にする。join の単語分割の
-// 曖昧さと、シェル=False で実行されるリテラルが bash 構文として誤解釈される
-// ことを防ぐ。拒否は「値によらず一致が証明できる場合」だけに働く。
+// argv 要素（シェルを通さずに渡る文字列リテラル）を、bash のテキストの一つの語へ変換する。
+// シェルが構文として解釈し得る文字（空白・展開・メタ文字・グロブ・引用符）を含む要素は単一引用符で囲み、値を変えずに一つの語にする。
+// 値の分からない要素は、呼び出し側が UNKNOWN を渡す（UNKNOWN は英数字と _ だけなので引用しない）。
 export function argvToken(value: string): string {
-  return /[\s$`\\;&|<>()]/.test(value) ? "*" : value;
+  if (value === "") return "''";
+  return /[\s$`\\;&|<>()*?[\]{}'"~#!=]/.test(value) ? "'" + value.replaceAll("'", "'\\''") + "'" : value;
 }
 
 export function concatenatedValue(node: BashNode): string | undefined {
@@ -173,9 +181,9 @@ export function pythonSequenceTokens(node: BashNode): string[] {
   for (let index = 0; index < node.childCount; index += 1) {
     const child = node.child(index);
     if (!child || child.type === "[" || child.type === "]" || child.type === "(" || child.type === ")" || child.type === ",") continue;
-    if (child.type === "string") tokens.push(argvToken(pythonStringValue(child) ?? "*"));
-    else if (child.type === "concatenated_string") tokens.push(argvToken(concatenatedValue(child) ?? "*"));
-    else tokens.push("*");
+    if (child.type === "string") tokens.push(argvToken(pythonStringValue(child) ?? UNKNOWN));
+    else if (child.type === "concatenated_string") tokens.push(argvToken(concatenatedValue(child) ?? UNKNOWN));
+    else tokens.push(UNKNOWN);
   }
   return tokens;
 }
@@ -371,9 +379,9 @@ export function jsArrayTokens(node: BashNode): string[] {
   for (let index = 0; index < node.childCount; index += 1) {
     const child = node.child(index);
     if (!child || child.type === "[" || child.type === "]" || child.type === ",") continue;
-    if (child.type === "string") tokens.push(argvToken(jsStringValue(child) ?? "*"));
-    else if (child.type === "template_string") tokens.push(argvToken(jsStringValue(child) ?? "*"));
-    else tokens.push("*");
+    if (child.type === "string") tokens.push(argvToken(jsStringValue(child) ?? UNKNOWN));
+    else if (child.type === "template_string") tokens.push(argvToken(jsStringValue(child) ?? UNKNOWN));
+    else tokens.push(UNKNOWN);
   }
   return tokens;
 }
@@ -420,9 +428,10 @@ export function pythonPositionalArgs(argsNode: BashNode): BashNode[] {
 
 
 export function pythonModuleArgs(args: readonly string[]): { module: string; rest: string[] } | undefined {
-  if (interpreterMode(args, ["-c"]) !== "module") return undefined;
+  if (interpreterMode(args, ["-c"], [], PYTHON_VALUE_OPTIONS) !== "module") return undefined;
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
+    if ((PYTHON_VALUE_OPTIONS as readonly string[]).includes(value)) { index += 1; continue; }
     if (value === "-m") {
       const module = args[index + 1];
       return module ? { module, rest: args.slice(index + 2) } : undefined;

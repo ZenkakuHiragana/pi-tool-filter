@@ -81,12 +81,17 @@ export function registerFalseDenyTests(): void {
 
   test("移動先が静的でない cd の後の相対の cd は追跡しない", async () => {
     await withHandler(async (bash) => {
-      allowed(await bash("D=tests; cd $D && cd .. && rm -rf pi-tool-filter-fd-p"), "変数の cd の後の cd ..");
-      allowed(await bash('cd "$D/sub" && cd .. && rm -rf pi-tool-filter-fd-p'), "引用符付きの変数の cd の後の cd ..");
+      // 値の分からない移動先は、コマンド置換の値（$(...)）と、環境に無く代入もされていない変数で作る。
+      allowed(await bash("D=$(printf tests); cd $D && cd .. && rm -rf pi-tool-filter-fd-p"), "値の分からない変数の cd の後の cd ..");
+      allowed(await bash('cd "$D/sub" && cd .. && rm -rf pi-tool-filter-fd-p'), "引用符付きの値の分からない変数の cd の後の cd ..");
       allowed(await bash("cd - && cd .. && rm -rf pi-tool-filter-fd-p"), "cd - の後の cd ..");
-      // 受け入れた帰結: 間の cd .. を抜いた形（D=/; cd $D && rm -rf etc）は修正前から許可されている。
-      allowed(await bash("D=/; cd $D && rm -rf etc"), "変数の cd の後の相対パス（修正前から許可）");
-      allowed(await bash("D=/; cd $D && cd .. && rm -rf etc"), "変数の cd の後の cd .. の後の相対パス");
+      // 受け入れた帰結: 間の cd .. を抜いた形（D=$(printf /); cd $D && rm -rf etc）は、移動前のディレクトリから判定するので許可される。
+      allowed(await bash("D=$(printf /); cd $D && rm -rf etc"), "値の分からない変数の cd の後の相対パス");
+      allowed(await bash("D=$(printf /); cd $D && cd .. && rm -rf etc"), "値の分からない変数の cd の後の cd .. の後の相対パス");
+      // 文面で値の決まる変数への cd は追跡する。
+      outside(await bash("D=/; cd $D && rm -rf etc"), "文面で値の決まる変数の cd の後の相対パス");
+      outside(await bash("D=/; cd $D && cd .. && rm -rf etc"), "文面で値の決まる変数の cd の後の cd .. の後の相対パス");
+      allowed(await bash("D=tests; cd $D && cd .. && rm -rf pi-tool-filter-fd-p"), "文面で値の決まる変数の cd の後の cd .. で作業ディレクトリへ戻る");
       outside(await bash("cd tests && cd .. && cd .. && rm -rf pi-tool-filter-fd-p"), "静的な cd は追跡する");
       outside(await bash("cd $D && cd ~ && rm -rf pi-tool-filter-fd-p"), "絶対パスへ cd した後は追跡を再開する");
       outside(await bash("cd $D && cd .. && rm -rf ~/pi-tool-filter-fd-p"), "絶対パスの書き込み先は判定する");
@@ -108,7 +113,8 @@ export function registerFalseDenyTests(): void {
       blocked(await bash('watch -n 2 "git push origin"'), "オプション付きの watch が実行する文字列");
       blocked(await bash('parallel "git push origin" ::: x'), "parallel が実行する文字列");
       blocked(await bash('watch "echo a; git push origin"'), "watch が実行する文字列の中の後ろのコマンド");
-      blocked(await bash('grep -n "a / b" README.md && echo "'), "構文を解析できない入力は引用符を解釈せずに照合する");
+      // 構文の誤りがあっても tree-sitter の木をそのまま歩くので、読める部分は引用を解釈して照合する（閉じない引用は bash 自身も実行しない）。
+      allowed(await bash('grep -n "a / b" README.md && echo "'), "構文の誤りを含む入力も、読める部分は引用を解釈して照合する");
     });
   });
 

@@ -83,6 +83,16 @@ export function registerSpecTests(): void {
       allowed(await call(handler, "bash", { command: "git status" }), "仕様外 git サブコマンドは遮断しない");
       allowed(await call(handler, "bash", { command: "mystery-tool foo" }), "未知コマンドは遮断しない");
 
+      // 照合の直し：-- の後の位置引数、--flag=値、短いオプションの塊の値、tar の伝統形と --file の書庫、sed のスクリプトの位置。
+      blocked(await call(handler, "bash", { command: `git clone -- https://x/y ${home}/repo` }), "git clone -- の後の境界外 dir 拒否");
+      blocked(await call(handler, "bash", { command: `git clone -qb main https://x/y ${home}/repo` }), "塊の最後の値付きオプションの値を位置引数に数えない");
+      blocked(await call(handler, "bash", { command: `sed --in-place=.bak s/x/y/ ${home}/file` }), "sed --in-place=値 境界外 拒否");
+      blocked(await call(handler, "bash", { command: `sed -i -e s/x/y/ ${home}/file README.md` }), "sed -i -e の最初のファイル 境界外 拒否");
+      allowed(await call(handler, "bash", { command: "sed -n p README.md" }), "sed -n はスクリプトを値として取らない");
+      blocked(await call(handler, "bash", { command: `tar cf ${home}/oops.tar files` }), "tar cf (伝統形) 境界外 archive 拒否");
+      blocked(await call(handler, "bash", { command: `tar --create --file=${home}/oops.tar files` }), "tar --file= 境界外 archive 拒否");
+      allowed(await call(handler, "bash", { command: "tar -c -f out.tar tests" }), "tar -c -f の書庫と入力は境界内");
+
       // 既存 generic 挙動は維持される（cp の境界外 write は拒否）。
       blocked(await call(handler, "bash", { command: `cp README.md ${home}/dst` }), "cp 境界外 write は拒否");
     } finally {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discoverAndLoadExtensions } from "@earendil-works/pi-coding-agent";
@@ -17,6 +17,16 @@ const agentDir = mkdtempSync(join(tmpdir(), "pi-tool-filter-agent-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.on("exit", () => rmSync(agentDir, { recursive: true, force: true }));
 export const configPath = join(agentDir, "pi-tool-filter.jsonc");
+
+// テストが値の分からない変数として使う名前を環境から消す。拡張は環境変数の値を使ってパスを解決するため、
+// 実行する人の環境にこれらの名前があると判定が変わる。
+// OLDPWD は cd - の移動先、GIT_* は git が実行するコマンド、BASH_ENV は bash が起動時に読むファイルになるので、実行する人の環境から引き継がないようにする。
+for (const name of [
+  "O", "D", "X", "H", "N", "S", "P", "F", "A", "B", "C", "V", "Y", "i", "a", "f", "arr", "c", "SECRET_FILE", "UNSET_VAR", "UNSET_NAME", "OLDPWD",
+  "GIT_SSH_COMMAND", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF", "GIT_PAGER", "BASH_ENV",
+]) delete process.env[name];
+// テストの設定の ~ はこのプロセスのホームディレクトリ（os.homedir()）なので、bash の ~ と $HOME も同じ場所にする。
+process.env.HOME = homedir();
 writeFileSync(configPath, readFileSync(join(extensionDir, "tests", "config.jsonc"), "utf8"));
 
 export function gitBashPath(value: string): string {

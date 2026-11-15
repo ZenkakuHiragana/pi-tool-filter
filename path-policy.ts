@@ -1,8 +1,9 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import type { FilterConfig, PathRole, RuleConfig } from "./types.ts";
+import { containsUnknown } from "./shell-value.ts";
 
 function normalizePath(value: string): string {
   return value.replaceAll("\\", "/").replace(/\/+/g, "/");
@@ -69,7 +70,9 @@ export function resolveExistingPath(pathValue: string, cwd: string): string {
   }
 }
 
-function pathCandidates(pathValue: string, cwd: string): string[] {
+// 規則と照合する候補。絶対パス、~ からのパス、cwd からの相対パスに加えて、boundaryCwd（最上位の作業ディレクトリ）からの相対パス。
+// cd .git; touch config のように移動した後でも、作業ディレクトリからの相対の規則（.git/**）を当てるため。
+function pathCandidates(pathValue: string, cwd: string, boundaryCwd = cwd): string[] {
   const lexicalAbsolute = resolve(cwd, normalizeInputPath(pathValue));
   const absolute = resolveExistingPath(pathValue, cwd);
   const normalizedAbsolute = normalizePath(absolute);
@@ -83,10 +86,12 @@ function pathCandidates(pathValue: string, cwd: string): string[] {
   if (normalizedAbsolute === home || normalizedAbsolute.startsWith(`${home}/`)) {
     candidates.add(`~${normalizedAbsolute.slice(home.length)}`);
   }
-  const canonicalCwd = resolveExistingPath(".", cwd);
-  const cwdRelative = normalizePath(relative(canonicalCwd, absolute));
-  if (cwdRelative && cwdRelative !== "." && !cwdRelative.startsWith("../") && !isAbsolute(cwdRelative)) {
-    candidates.add(cwdRelative);
+  for (const base of new Set([cwd, boundaryCwd])) {
+    const canonicalBase = resolveExistingPath(".", base);
+    const baseRelative = normalizePath(relative(canonicalBase, absolute));
+    if (baseRelative && baseRelative !== "." && !baseRelative.startsWith("../") && !isAbsolute(baseRelative)) {
+      candidates.add(baseRelative);
+    }
   }
   return [...candidates];
 }
@@ -142,9 +147,11 @@ function pathDecision(
   pathValue: string,
   cwd: string,
   rules: RuleConfig,
+  boundaryCwd = cwd,
 ): ToolCallEventResult | undefined {
-  const candidates = pathCandidates(pathValue, cwd);
-  if (matchesPathGlob(rules.allow, candidates)) return undefined;
+  // 作業ディレクトリ（境界）からの相対パスは、拒否の規則にだけ足す。許可の規則にも足すと、cd した後に、以前は拒否していた読み取りを許可に変えうる。
+  if (matchesPathGlob(rules.allow, pathCandidates(pathValue, cwd))) return undefined;
+  const candidates = pathCandidates(pathValue, cwd, boundaryCwd);
   if (matchesPathGlob(rules.deny, candidates)) {
     return block("設定ファイルの拒否 Glob に一致したため拒否");
   }
@@ -162,27 +169,92 @@ function isInsideDirectory(pathValue: string, cwd: string, boundaryCwd = cwd): b
       !isAbsolute(cwdRelative));
 }
 
-export function readPathDecision(pathValue: string, cwd: string, config: FilterConfig) {
-  return pathDecision(pathValue, cwd, config.read);
+// 読み取りを拒否する Glob の、最初の * ? [ { より前の文字どおりのディレクトリ（~ と、作業ディレクトリからの相対を解決した絶対パス）。
+// Glob が * などで始まる（どこにでも一致しうる）ときは undefined。
+function literalBase(pattern: string, boundaryCwd: string): string | undefined {
+  const expanded = normalizePath(expandHome(pattern));
+  const absolute = isAbsolute(expanded) || /^[A-Za-z]:\//.test(expanded) ? expanded : normalizePath(resolve(boundaryCwd, expanded));
+  const globAt = absolute.search(/[*?[{]/);
+  if (globAt < 0) return absolute.replace(/\/+$/, "");
+  const prefix = absolute.slice(0, globAt);
+  const slash = prefix.lastIndexOf("/");
+  return slash > 0 ? prefix.slice(0, slash) : undefined;
+}
+
+const comparablePath = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
+
+// 再帰的に読むときに調べるファイルシステム（ディスクと、このコマンドの中で作ったファイル）。
+export type TreeFileSystem = { readonly exists: (path: string) => boolean; readonly isDirectory: (path: string) => boolean };
+const DISK_TREE: TreeFileSystem = {
+  exists: (path) => existsSync(path),
+  isDirectory: (path) => {
+    try {
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  },
+};
+
+// その下のパス全体を許可する Glob（DIR/** で、DIR が base かその上のディレクトリ）があるか。
+function allowsWholeTree(base: string, config: FilterConfig, boundaryCwd: string): boolean {
+  return config.read.allow.some((pattern) => {
+    const expanded = normalizePath(expandHome(pattern));
+    const absolute = isAbsolute(expanded) || /^[A-Za-z]:\//.test(expanded) ? expanded : normalizePath(resolve(boundaryCwd, expanded));
+    if (!absolute.endsWith("/**")) return false;
+    const directory = absolute.slice(0, -3);
+    if (/[*?[{]/.test(directory)) return false;
+    return comparablePath(base) === comparablePath(directory) || comparablePath(base).startsWith(comparablePath(directory) + "/");
+  });
+}
+
+// ディレクトリを再帰的に読む（grep -r、tar の作成など）とき、その中に読み取りを拒否したパスがありうるか。
+// 拒否の Glob の文字どおりのディレクトリ（DIR/** の DIR）がディレクトリそのものかその下にあり、実在し、
+// その下のパス全体を許可する Glob（DIR/** の許可）が無ければ拒否する。
+// ** などで始まる Glob（どこにでも一致しうるもの）は、ファイルシステムを探さないと決まらないので判定しない。
+// skipHidden は、. で始まる名前を読まないコマンド（rg）のとき。
+export function treeReadDecision(directory: string, cwd: string, config: FilterConfig, boundaryCwd = cwd, skipHidden = false, fileSystem: TreeFileSystem = DISK_TREE): ToolCallEventResult | undefined {
+  if (!isStaticPathValue(directory)) return undefined;
+  const root = normalizePath(resolveExistingPath(directory, cwd)).replace(/\/+$/, "");
+  if (!fileSystem.isDirectory(root)) return undefined;
+  for (const pattern of config.read.deny) {
+    const base = literalBase(pattern, boundaryCwd);
+    if (!base || (comparablePath(base) !== comparablePath(root) && !comparablePath(base).startsWith(comparablePath(root) + "/"))) continue;
+    if (skipHidden && relative(root, base).replaceAll("\\", "/").split("/").some((segment) => segment.startsWith("."))) continue;
+    if (!fileSystem.exists(base)) continue;
+    // 文字どおりのパス（Glob の無い規則）はそのパスへの許可で、Glob のある規則はその下のパス全体への許可（DIR/**）で外れる。
+    if (/[*?[{]/.test(pattern) ? allowsWholeTree(base, config, boundaryCwd) : matchesPathGlob(config.read.allow, pathCandidates(base, cwd))) continue;
+    return block("再帰的に読むディレクトリの下に、設定ファイルの拒否 Glob に一致するパスがあるため拒否");
+  }
+  return undefined;
+}
+
+export function readPathDecision(pathValue: string, cwd: string, config: FilterConfig, boundaryCwd = cwd) {
+  return pathDecision(pathValue, cwd, config.read, boundaryCwd);
 }
 
 export function writePathDecision(pathValue: string, cwd: string, config: FilterConfig, boundaryCwd = cwd) {
-  const candidates = pathCandidates(pathValue, cwd);
+  const candidates = pathCandidates(pathValue, cwd, boundaryCwd);
   if (matchesPathGlob(config.write.deny, candidates)) {
     return block("書き込みの拒否 Glob に一致したため拒否");
   }
-  if (matchesWriteAllowGlob(config.write.allow, candidates)) return undefined;
+  if (matchesWriteAllowGlob(config.write.allow, pathCandidates(pathValue, cwd))) return undefined;
   if (isInsideDirectory(pathValue, cwd, boundaryCwd)) return undefined;
   return config.outsideDefault === "allow"
     ? undefined
     : block("外部書き込みの未一致時既定値が deny のため拒否");
 }
 
+// 値が決まっていて、パスとして判定できるか。値の分からない部分（UNKNOWN）を含まないこと。
+// find -exec と xargs -I の置き換え先 {} は、内側のコマンドを作るときに UNKNOWN にする（文字どおりの {} を含むファイル名は判定する）。
+// bash の語は評価してから渡るので、$ や ` は文字そのものとして扱う。評価していないテキストは hasExpansionCharacter でも除く。
 export function isStaticPathValue(value: string): boolean {
-  return value.length > 0 &&
-    !value.includes("$") &&
-    !value.includes("`") &&
-    !value.includes("{}");
+  return value.length > 0 && !containsUnknown(value);
+}
+
+// 評価していない PowerShell のトークンで、展開になりうる文字（$ と `）を含むか。
+export function hasExpansionCharacter(value: string): boolean {
+  return /[$`]/.test(value);
 }
 
 export function pathRoleDecisions(
@@ -199,7 +271,7 @@ export function pathRoleDecisions(
     }
     if (!isStaticPathValue(value)) continue;
     const decision = role === "read"
-      ? readPathDecision(value, cwd, config)
+      ? readPathDecision(value, cwd, config, boundaryCwd)
       : writePathDecision(value, cwd, config, boundaryCwd);
     if (decision) return decision;
   }

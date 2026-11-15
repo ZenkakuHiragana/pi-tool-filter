@@ -2,6 +2,10 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { BashNode, BashParser, TreeSitterModule } from "./types.ts";
 
+// 構文解析器（tree-sitter の bash・Python・JavaScript と、PowerShell の pwsh / powershell）を使えないときの拒否の理由。
+// 使えない状態は起きてはいけないので、簡易な検査で代えずに拒否する。
+export const PARSER_UNAVAILABLE_REASON = "構文解析器を読み込めないため、コマンドを検査できず拒否";
+
 const PARSER_WASM_PATHS = {
   bash: "tree-sitter-bash/tree-sitter-bash.wasm",
   python: "tree-sitter-python/tree-sitter-python.wasm",

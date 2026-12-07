@@ -10,7 +10,7 @@ export function registerSpecTests(): void {
       const baseConfig = readConfig();
       const config = structuredClone(baseConfig);
       // bash の Glob 拒否を外し、path 判定（仕様テーブル + 境界）の挙動だけを確認する。
-      config.bash.deny = [];
+      config.bash.deny = {};
       const handler = await handlerFor(config);
       const home = homedir().replaceAll("\\", "/");
 

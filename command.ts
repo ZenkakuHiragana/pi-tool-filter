@@ -8,10 +8,12 @@ import type { Binding, ShellEnvironment } from "./shell-value.ts";
 import { UNKNOWN, containsUnknown } from "./shell-value.ts";
 import {
   block,
+  formatDenyReason,
   globToRegExp,
   isStaticPathValue,
   matchesCommandGlob,
   resolveShellPath,
+  selectDenyMatch,
   UNBOUNDED_WRITE,
 } from "./path-policy.ts";
 
@@ -709,21 +711,17 @@ function transferReadRoles(name: string, args: readonly string[]): Array<readonl
   return reads.filter((value) => value !== "-" && value !== "" && isStaticPathValue(value)).map((value) => [value, "read"] as const);
 }
 
-function matchingCommandPattern(patterns: readonly string[], values: readonly string[]): string | undefined {
-  return patterns.find((pattern) => {
-    const matcher = globToRegExp(pattern, true);
-    return values.some((value) => matcher.test(value));
-  });
-}
-
 // masked が true のとき、照合値は引用符内の空白を置き換えた値（maskedCommandValues、argvCommandValues）であり、
 // Glob にも同じ置き換え（maskQuotedWhitespace）を適用して照合する。
 export function checkBashValues(values: readonly string[], config: FilterConfig, masked = false) {
   const prepare = (pattern: string) => masked ? maskQuotedWhitespace(pattern) : pattern;
   if (matchesCommandGlob(config.bash.allow.map(prepare), values)) return undefined;
-  const pattern = config.bash.deny.find((candidate) => matchingCommandPattern([prepare(candidate)], values) !== undefined);
-  return pattern
-    ? block(`bash 拒否 Glob「${pattern}」に一致したため拒否。拒否は認可判断であり、同じ副作用を持つ代替経路（別コマンド、スクリプト、言語処理系、API、間接経路）も実行してはならない。`)
+  const matched = selectDenyMatch(config.bash.deny, (pattern) => {
+    const matcher = globToRegExp(prepare(pattern), true);
+    return values.some((value) => matcher.test(value));
+  });
+  return matched
+    ? block(formatDenyReason(`bash 拒否「${matched.pattern}」に一致`, matched.reason))
     : undefined;
 }
 

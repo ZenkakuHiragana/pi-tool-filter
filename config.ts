@@ -1,12 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { FilterConfig, RuleConfig } from "./types.ts";
+import type { DenyRules, FilterConfig, RuleConfig } from "./types.ts";
 
 // プロジェクトの .pi/settings.json で上書きできないよう、Pi の settings.json ではなく専用のファイルに置く。
 const CONFIG_FILE_NAME = "pi-tool-filter.jsonc";
-
-const EMPTY_RULE: RuleConfig = { allow: [], deny: [] };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -66,9 +64,18 @@ function stripJsonComments(source: string): string {
   return result.replace(/,\s*([}\]])/g, "$1");
 }
 
+function denyRecord(value: unknown): DenyRules {
+  if (!isRecord(value)) return {};
+  const result: DenyRules = {};
+  for (const [pattern, reason] of Object.entries(value)) {
+    if (typeof reason === "string") result[pattern] = reason;
+  }
+  return result;
+}
+
 function readRule(value: unknown): RuleConfig {
-  if (!isRecord(value)) return { ...EMPTY_RULE };
-  return { allow: stringArray(value.allow), deny: stringArray(value.deny) };
+  if (!isRecord(value)) return { allow: [], deny: {} };
+  return { allow: stringArray(value.allow), deny: denyRecord(value.deny) };
 }
 
 export function loadConfig(): FilterConfig | null {

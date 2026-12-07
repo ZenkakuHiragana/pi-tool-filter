@@ -66,7 +66,7 @@ export function registerPathTests(): void {
       blocked(await call(handler, "bash", { command: "find . -exec printf safe \\; -exec touch /tmp/pi-tool-filter-v24-never-created \\;" }), "find multiple exec write path");
       blocked(await call(handler, "bash", { command: "find -L ~/.bashrc" }), "find option read path");
       const pathOnlyConfig = structuredClone(baseConfig);
-      pathOnlyConfig.bash.deny = [];
+      pathOnlyConfig.bash.deny = {};
       handler = await handlerFor(pathOnlyConfig);
       blocked(await call(handler, "bash", { command: "find -L ~/.bashrc" }), "find option read path without bash deny");
       blocked(await call(handler, "bash", { command: `find ${outsideShell} -delete` }), "find delete external write path");
@@ -111,7 +111,7 @@ export function registerPathTests(): void {
 
       const denyPriorityConfig = structuredClone(baseConfig);
       denyPriorityConfig.write.outsideDefault = "allow";
-      denyPriorityConfig.write.deny.push(outside);
+      denyPriorityConfig.write.deny[outside] = "";
       handler = await handlerFor(denyPriorityConfig);
       blocked(await call(handler, "write", { path: outside }), "write deny優先");
       allowed(await call(handler, "write", { path: join(homedir(), "pi-tool-filter-v24-unmatched-never-created.txt") }), "write未一致allow");

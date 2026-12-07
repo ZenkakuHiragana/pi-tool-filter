@@ -46,7 +46,7 @@ export function registerFalseDenyTests(): void {
       blocked(await bash("sudo $X rm -rf ~/pi-tool-filter-fd-x"), "ラッパーの直後の変数は内側のコマンド名にしない");
       const source = await bash('cp ~/.ssh/id_rsa "$O/x"');
       blocked(source, "読み取りを拒否したコピー元");
-      assert.match(String(source?.reason), /設定ファイルの拒否 Glob/, "コピー元は読み取りとして判定する");
+      assert.match(String(source?.reason), /読み取り拒否「/, "コピー元は読み取りとして判定する");
       blocked(await bash("cp -t ~ README.md"), "-t で渡す外部の宛先");
       blocked(await bash("cp -rt ~ tests"), "短いオプションをまとめた -t で渡す外部の宛先");
       blocked(await bash("cp --target-directory ~/pi-tool-filter-fd-dir README.md"), "--target-directory で渡す外部の宛先");
@@ -142,7 +142,7 @@ export function registerFalseDenyTests(): void {
       allowed(await bash("ssh host 'tar -P -cf x.tar /'"), "外部書き込みの既定値が allow の設定のリモートの tar -P");
     }, (config) => {
       config.write.outsideDefault = "allow";
-      config.write.deny = [];
+      config.write.deny = {};
     });
   });
 

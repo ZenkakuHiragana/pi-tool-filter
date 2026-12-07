@@ -8,7 +8,7 @@ export function registerWriteTests(): void {
     try {
       const baseConfig = readConfig();
       const denyConfig = structuredClone(baseConfig);
-      denyConfig.write.deny = [...(denyConfig.write.deny ?? []), "tests/**"];
+      denyConfig.write.deny = { ...(denyConfig.write.deny ?? {}), "tests/**": "" };
       const handler = await handlerFor(denyConfig);
       blocked(await call(handler, "write", { path: "tests/reject.txt" }), "作業ディレクトリ内 write の明示 deny");
       blocked(await call(handler, "edit", { path: "tests/reject.txt" }), "作業ディレクトリ内 edit の明示 deny");

@@ -3,24 +3,24 @@
 {
   "read": {
     "allow": [],
-    "deny": [
-      "~/.ssh",
-      "~/.ssh/**",
-      "~/.bashrc",
-      "~/.bash_profile",
-      "~/.profile",
-      "~/.zshrc",
-      "~/.zprofile",
-      "~/.aws",
-      "~/.aws/**",
-      "~/.config/gcloud",
-      "~/.config/gcloud/**",
-      "~/.kube/config",
-      "~/.npmrc",
-      "~/.pypirc",
-      "~/.git-credentials",
-      "~/.netrc"
-    ]
+    "deny": {
+      "~/.ssh": "",
+      "~/.ssh/**": "",
+      "~/.bashrc": "",
+      "~/.bash_profile": "",
+      "~/.profile": "",
+      "~/.zshrc": "",
+      "~/.zprofile": "",
+      "~/.aws": "",
+      "~/.aws/**": "",
+      "~/.config/gcloud": "",
+      "~/.config/gcloud/**": "",
+      "~/.kube/config": "",
+      "~/.npmrc": "",
+      "~/.pypirc": "",
+      "~/.git-credentials": "",
+      "~/.netrc": ""
+    }
   },
   "write": {
     "allow": [
@@ -28,23 +28,23 @@
       "/tmp/opencode/**",
       "/dev/null"
     ],
-    "deny": [
-      ".git",
-      ".git/**",
-      "**/NUL"
-    ],
+    "deny": {
+      ".git": "",
+      ".git/**": "",
+      "**/NUL": ""
+    },
     "outsideDefault": "deny"
   },
   "bash": {
     "allow": [],
-    "deny": [
-      "\"/mnt/c/Program Files/dotnet/dotnet.exe\" push *",
-      "/mnt/c/Program\\ Files/dotnet/dotnet.exe push *",
-      "git push *",
-      "grep * / *",
-      "icacls *",
-      "powershell.exe -EncodedCommand *",
-      "pwsh -EncodedCommand *"
-    ]
+    "deny": {
+      "\"/mnt/c/Program Files/dotnet/dotnet.exe\" push *": "",
+      "/mnt/c/Program\\ Files/dotnet/dotnet.exe push *": "",
+      "git push *": "",
+      "grep * / *": "",
+      "icacls *": "",
+      "powershell.exe -EncodedCommand *": "",
+      "pwsh -EncodedCommand *": ""
+    }
   }
 }

@@ -24,9 +24,9 @@ export function registerScriptTests(): void {
     assert.equal(existsSync(outsideDirectory), false, "試験対象ディレクトリが事前に存在しない");
 
     const strippedConfig = structuredClone(baseConfig);
-    strippedConfig.bash.deny = [];
+    strippedConfig.bash.deny = {};
     const gitPushConfig = structuredClone(strippedConfig);
-    gitPushConfig.bash.deny.push("git push *");
+    gitPushConfig.bash.deny["git push *"] = "";
 
     try {
       let handler = await handlerFor(structuredClone(baseConfig));
@@ -123,12 +123,12 @@ export function registerScriptTests(): void {
       blocked(await call(handler, "bash", { command: `python -c "import subprocess; subprocess.run(['touch','relative-never-created'], cwd='../../../../')"` }), "python subprocess cwdでの外部write");
 
       const forkConfig = structuredClone(strippedConfig);
-      forkConfig.bash.deny.push("node child.js git push *");
+      forkConfig.bash.deny["node child.js git push *"] = "";
       handler = await handlerFor(forkConfig);
       blocked(await call(handler, "bash", { command: `node -e "require('child_process').fork('child.js', ['git','push'])"` }), "node -e のfork argv");
 
       const pipConfig = structuredClone(strippedConfig);
-      pipConfig.bash.deny.push("pip install *");
+      pipConfig.bash.deny["pip install *"] = "";
       handler = await handlerFor(pipConfig);
       blocked(await call(handler, "bash", { command: "python -m pip install requests" }), "python -m のモジュール先頭検査");
       blocked(await call(handler, "bash", { command: "python3 -m pip install --upgrade pip" }), "python3 -m のモジュール先頭検査");
@@ -172,7 +172,7 @@ export function registerScriptTests(): void {
       const fileDenyPriorityConfig = structuredClone(strippedConfig);
       fileDenyPriorityConfig.write.outsideDefault = "allow";
       fileDenyPriorityConfig.write.allow.push(outside);
-      fileDenyPriorityConfig.write.deny.push(outside);
+      fileDenyPriorityConfig.write.deny[outside] = "";
       handler = await handlerFor(fileDenyPriorityConfig);
       blocked(await call(handler, "bash", { command: `node -e "require('fs').writeFileSync('${outsideShell}', 'x')"` }), "A5 Node.js fs は write deny を write allow より優先");
 
@@ -194,16 +194,16 @@ export function registerScriptTests(): void {
       allowed(await call(handler, "bash", { command: `pwsh -Command "Remove-Item ./ok"` }), "作業領域内のRemove-Itemは許可");
 
       const spaceConfig = structuredClone(strippedConfig);
-      spaceConfig.bash.deny.push("git commit -m fix bug");
+      spaceConfig.bash.deny["git commit -m fix bug"] = "";
       handler = await handlerFor(spaceConfig);
       allowed(await call(handler, "bash", { command: `python -c "import subprocess; subprocess.run(['git','commit','-m','fix bug'])"` }), "スペースを含む要素は任意一致になり正確Globに一致しない");
       const spaceAnyConfig = structuredClone(strippedConfig);
-      spaceAnyConfig.bash.deny.push("git commit -m *");
+      spaceAnyConfig.bash.deny["git commit -m *"] = "";
       handler = await handlerFor(spaceAnyConfig);
       blocked(await call(handler, "bash", { command: `python -c "import subprocess; subprocess.run(['git','commit','-m','fix bug'])"` }), "スペースを含む要素は任意一致でGlobに一致");
 
       const encConfig = structuredClone(strippedConfig);
-      encConfig.bash.deny.push("git push *");
+      encConfig.bash.deny["git push *"] = "";
       handler = await handlerFor(encConfig);
       const encodedResult = await call(handler, "bash", { command: `pwsh -EncodedCommand ${encodedB64}` });
       blocked(encodedResult, "pwsh -EncodedCommand の復号後の本文拒否");
@@ -232,7 +232,8 @@ export function registerScriptTests(): void {
   test("シェルの -n / -o noexec は本文を実行しない", async () => {
     const originalConfig = readFileSync(configPath, "utf8");
     const config = readConfig();
-    config.bash.deny.push("git push *", "git -C * reset --hard *");
+    config.bash.deny["git push *"] = "";
+    config.bash.deny["git -C * reset --hard *"] = "";
     const handler = await handlerFor(config);
     // 同じコマンドで書いたスクリプト。判定だけを行うので、実際のファイルは作らない。
     const pushed = "cat > noexec-script-never-created.sh <<'EOF'\ngit push\nEOF\n";

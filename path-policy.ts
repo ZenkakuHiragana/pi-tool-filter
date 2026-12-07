@@ -2,7 +2,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { ToolCallEventResult } from "@earendil-works/pi-coding-agent";
-import type { FilterConfig, PathRole, RuleConfig } from "./types.ts";
+import type { DenyRules, FilterConfig, PathRole } from "./types.ts";
 import { containsUnknown } from "./shell-value.ts";
 
 function normalizePath(value: string): string {
@@ -110,6 +110,36 @@ export function globToRegExp(pattern: string, commandMode = false): RegExp {
   return new RegExp(`^${source}$`, "i");
 }
 
+export type MatchedDenyRule = { pattern: string; reason: string };
+
+// 複数の一致があり得るため、理由（trim 後）が空でない最初の規則を優先して選び、すべて空なら最初の一致を返す。
+export function selectDenyMatch(
+  deny: Readonly<DenyRules>,
+  matches: (pattern: string) => boolean,
+): MatchedDenyRule | undefined {
+  let fallback: MatchedDenyRule | undefined;
+  for (const [pattern, rawReason] of Object.entries(deny)) {
+    if (!matches(pattern)) continue;
+    const reason = rawReason.trim();
+    if (reason !== "") return { pattern, reason };
+    if (!fallback) fallback = { pattern, reason: "" };
+  }
+  return fallback;
+}
+
+export function formatDenyReason(head: string, reason: string): string {
+  return reason
+    ? `${head}。理由: ${reason}（認可判断のため代替経路も禁止）`
+    : `${head}。認可判断のため代替経路も禁止。`;
+}
+
+function matchingPathDeny(deny: Readonly<DenyRules>, candidates: readonly string[]): MatchedDenyRule | undefined {
+  return selectDenyMatch(deny, (pattern) => {
+    const matcher = globToRegExp(pattern);
+    return candidates.some((candidate) => matcher.test(candidate));
+  });
+}
+
 function matchesPathGlob(patterns: readonly string[], candidates: readonly string[]): boolean {
   return patterns.some((pattern) => {
     const matcher = globToRegExp(pattern);
@@ -141,21 +171,6 @@ export const UNBOUNDED_WRITE = "<unbounded-write>";
 
 function isUnboundedWrite(pathValue: string): boolean {
   return pathValue === UNBOUNDED_WRITE;
-}
-
-function pathDecision(
-  pathValue: string,
-  cwd: string,
-  rules: RuleConfig,
-  boundaryCwd = cwd,
-): ToolCallEventResult | undefined {
-  // 作業ディレクトリ（境界）からの相対パスは、拒否の規則にだけ足す。許可の規則にも足すと、cd した後に、以前は拒否していた読み取りを許可に変えうる。
-  if (matchesPathGlob(rules.allow, pathCandidates(pathValue, cwd))) return undefined;
-  const candidates = pathCandidates(pathValue, cwd, boundaryCwd);
-  if (matchesPathGlob(rules.deny, candidates)) {
-    return block("設定ファイルの拒否 Glob に一致したため拒否");
-  }
-  return undefined;
 }
 
 function isInsideDirectory(pathValue: string, cwd: string, boundaryCwd = cwd): boolean {
@@ -217,26 +232,33 @@ export function treeReadDecision(directory: string, cwd: string, config: FilterC
   if (!isStaticPathValue(directory)) return undefined;
   const root = normalizePath(resolveExistingPath(directory, cwd)).replace(/\/+$/, "");
   if (!fileSystem.isDirectory(root)) return undefined;
-  for (const pattern of config.read.deny) {
+  const matched = selectDenyMatch(config.read.deny, (pattern) => {
     const base = literalBase(pattern, boundaryCwd);
-    if (!base || (comparablePath(base) !== comparablePath(root) && !comparablePath(base).startsWith(comparablePath(root) + "/"))) continue;
-    if (skipHidden && relative(root, base).replaceAll("\\", "/").split("/").some((segment) => segment.startsWith("."))) continue;
-    if (!fileSystem.exists(base)) continue;
+    if (!base || (comparablePath(base) !== comparablePath(root) && !comparablePath(base).startsWith(comparablePath(root) + "/"))) return false;
+    if (skipHidden && relative(root, base).replaceAll("\\", "/").split("/").some((segment) => segment.startsWith("."))) return false;
+    if (!fileSystem.exists(base)) return false;
     // 文字どおりのパス（Glob の無い規則）はそのパスへの許可で、Glob のある規則はその下のパス全体への許可（DIR/**）で外れる。
-    if (/[*?[{]/.test(pattern) ? allowsWholeTree(base, config, boundaryCwd) : matchesPathGlob(config.read.allow, pathCandidates(base, cwd))) continue;
-    return block("再帰的に読むディレクトリの下に、設定ファイルの拒否 Glob に一致するパスがあるため拒否");
-  }
-  return undefined;
+    return !(/[*?[{]/.test(pattern) ? allowsWholeTree(base, config, boundaryCwd) : matchesPathGlob(config.read.allow, pathCandidates(base, cwd)));
+  });
+  return matched
+    ? block(formatDenyReason(`再帰読み取り対象内に読み取り拒否「${matched.pattern}」の保護対象あり`, matched.reason))
+    : undefined;
 }
 
 export function readPathDecision(pathValue: string, cwd: string, config: FilterConfig, boundaryCwd = cwd) {
-  return pathDecision(pathValue, cwd, config.read, boundaryCwd);
+  // 作業ディレクトリ（境界）からの相対パスは、拒否の規則にだけ足す。許可の規則にも足すと、cd した後に、以前は拒否していた読み取りを許可に変えうる。
+  if (matchesPathGlob(config.read.allow, pathCandidates(pathValue, cwd))) return undefined;
+  const matched = matchingPathDeny(config.read.deny, pathCandidates(pathValue, cwd, boundaryCwd));
+  return matched
+    ? block(formatDenyReason(`読み取り拒否「${matched.pattern}」に一致`, matched.reason))
+    : undefined;
 }
 
 export function writePathDecision(pathValue: string, cwd: string, config: FilterConfig, boundaryCwd = cwd) {
   const candidates = pathCandidates(pathValue, cwd, boundaryCwd);
-  if (matchesPathGlob(config.write.deny, candidates)) {
-    return block("書き込みの拒否 Glob に一致したため拒否");
+  const matched = matchingPathDeny(config.write.deny, candidates);
+  if (matched) {
+    return block(formatDenyReason(`書き込み拒否「${matched.pattern}」に一致`, matched.reason));
   }
   if (matchesWriteAllowGlob(config.write.allow, pathCandidates(pathValue, cwd))) return undefined;
   if (isInsideDirectory(pathValue, cwd, boundaryCwd)) return undefined;

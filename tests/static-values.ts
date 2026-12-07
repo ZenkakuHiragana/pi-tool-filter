@@ -33,7 +33,7 @@ export function registerStaticValueTests(): void {
     const name = (suffix: string) => tag + suffix;
     const pathDenied = (result: FilterResult | undefined, label: string) => {
       blocked(result, label);
-      assert.match(String(result?.reason), /設定ファイルの拒否 Glob/, label + " は読み取りの拒否として拒否される");
+      assert.match(String(result?.reason), /読み取り拒否「/, label + " は読み取りの拒否として拒否される");
     };
 
     before(async () => {
@@ -63,7 +63,15 @@ export function registerStaticValueTests(): void {
       writeFileSync(root + "/big.txt", "#".repeat(500 * 1024) + "\n");
       mkdirSync(root + "/hiddenonly");
       writeFileSync(root + "/hiddenonly/.key", "secret\n");
-      config.read.deny.push(secretDirectory, secretDirectory + "/**", root + "/.hidden/**", root + "/deep/**", root + "/exact-12", root + "/exact-b1", root + "/hiddenonly/.key");
+      Object.assign(config.read.deny, {
+        [secretDirectory]: "",
+        [secretDirectory + "/**"]: "",
+        [root + "/.hidden/**"]: "",
+        [root + "/deep/**"]: "",
+        [root + "/exact-12"]: "",
+        [root + "/exact-b1"]: "",
+        [root + "/hiddenonly/.key"]: "",
+      });
       const handler = await handlerFor(config);
       bash = (command) => call(handler, "bash", { command });
     });
@@ -174,14 +182,14 @@ export function registerStaticValueTests(): void {
     test("再帰的な読み取り・ファイル名の一覧・圧縮・PATH・BASH_ENV（レビュー5）", async () => {
       const tree = await bash("grep -r needle " + q(root));
       blocked(tree, "拒否したパスを含むディレクトリの grep -r");
-      assert.match(String(tree?.reason), /再帰的に読むディレクトリ/, "再帰的な読み取りの理由で拒否される");
+      assert.match(String(tree?.reason), /再帰読み取り対象内に読み取り拒否「/, "再帰的な読み取りの理由で拒否される");
       blocked(await bash("rg needle " + q(root)), "拒否したパスを含むディレクトリの rg");
       blocked(await bash("tar -czf out.tgz " + q(root)), "拒否したパスを含むディレクトリの tar");
       blocked(await bash("cp -r " + q(root) + " ./" + name("copy-tree")), "拒否したパスを含むディレクトリの cp -r");
       allowed(await bash("grep -r needle " + q(root + "/bin")), "拒否したパスを含まないディレクトリの grep -r");
       {
         // ほかの拒否に頼らないよう、配下だけを拒否する規則（secret/**）一つで確かめる。
-        const only = (allow: string[]) => ({ ...structuredClone(config), read: { allow, deny: [secretDirectory + "/**"] } });
+        const only = (allow: string[]) => ({ ...structuredClone(config), read: { allow, deny: { [secretDirectory + "/**"]: "" } } });
         const baseHandler = await handlerFor(only([]));
         blocked(await call(baseHandler, "bash", { command: "grep -r needle " + q(secretDirectory) }), "拒否の Glob の基点そのものの grep -r");
         blocked(await call(baseHandler, "bash", { command: "ln -s " + q(secretDirectory) + " " + name("tree-link") + "\ngrep -r needle " + name("tree-link") }), "同じコマンドで作ったリンクの先の grep -r");
@@ -216,7 +224,7 @@ export function registerStaticValueTests(): void {
       pathDenied(await bash("printf '%s\\n' " + q('if [ "$A" = ready ]; then cat "$P"; else A=ready; P=' + q(secret) + "; source ./" + name("self.sh") + "; fi") + " > " + name("self.sh") + "\nsource ./" + name("self.sh")), "状態の変わる同じファイルの source");
       {
         const virtualTree = structuredClone(config);
-        virtualTree.read.deny.push(cwd.replaceAll("\\", "/") + "/" + name("area") + "/virt/**");
+        virtualTree.read.deny[cwd.replaceAll("\\", "/") + "/" + name("area") + "/virt/**"] = "";
         const virtualHandler = await handlerFor(virtualTree);
         const command = "mkdir " + name("area") + "; mkdir " + name("area") + "/virt\necho dummy > " + name("area") + "/virt/item\ngrep -r dummy " + name("area");
         blocked(await call(virtualHandler, "bash", { command }), "同じコマンドで作ったディレクトリの grep -r");
@@ -251,7 +259,7 @@ export function registerStaticValueTests(): void {
       blocked(await bash("mkdir " + name("bin2") + "\nprintf safe > " + name("bin2") + "/" + name("envfile") + "\nprintf 'git push' > " + name("envfile") + "\nPATH=" + name("bin2") + ":$PATH BASH_ENV=" + name("envfile") + " bash -c :"), "BASH_ENV のファイル名は PATH から探さない");
       for (const command of ["cp README.md", "cp -t", "mv README.md", "ln -s README.md"]) {
         const line = command === "cp -t" ? "cp -t " + name("dest") + " README.md" : command + " " + name("dest");
-        const handlerWithDeny = await handlerFor({ ...structuredClone(config), write: { ...structuredClone(config.write), deny: [...config.write.deny, cwd.replaceAll("\\", "/") + "/" + name("dest") + "/README.md"] } });
+        const handlerWithDeny = await handlerFor({ ...structuredClone(config), write: { ...structuredClone(config.write), deny: { ...config.write.deny, [cwd.replaceAll("\\", "/") + "/" + name("dest") + "/README.md"]: "" } } });
         blocked(await call(handlerWithDeny, "bash", { command: "mkdir " + name("dest") + "\n" + line }), "同じコマンドで作ったディレクトリの中の名前: " + command);
       }
       allowed(await bash("eval 'f() { bash -c \"sleep 1 &\"; }; :'\necho 'git push' > " + name("z.sh") + "\necho 'echo safe' > " + name("z.sh") + "\nbash " + name("z.sh")), "呼ばれない関数の中の仕事は後続と並行しない");

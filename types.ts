@@ -1,4 +1,5 @@
-export type RuleConfig = { allow: string[]; deny: string[] };
+export type DenyRules = Record<string, string>;
+export type RuleConfig = { allow: string[]; deny: DenyRules };
 export type FilterConfig = {
   read: RuleConfig;
   write: RuleConfig;

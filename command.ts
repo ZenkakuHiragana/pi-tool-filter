@@ -363,7 +363,10 @@ function resolveSelectorPaths(selector: TargetSelector, parts: CommandParts, mat
   if (selector.kind === "option-by-mode") {
     const modeFlags = role === "write" ? selector.writeWhen : selector.readWhen;
     if (!hasModeFlag(matched, parts, modeFlags)) return [];
-    return selectorOptionValues(matched, parts, selector.option, false).filter(isStaticPathValue).map((value) => resolveShellPath(value, execCwd));
+    return selectorOptionValues(matched, parts, selector.option, false)
+      .filter((value) => matched.spec.command[0] !== "tar" || value !== "-")
+      .filter(isStaticPathValue)
+      .map((value) => resolveShellPath(value, execCwd));
   }
   if (!selectorApplies(selector, parts, matched)) return [];
   if (selector.kind === "cwd") return [execCwd];

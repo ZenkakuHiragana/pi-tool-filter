@@ -89,6 +89,15 @@ export function registerSpecTests(): void {
       blocked(await call(handler, "bash", { command: `sed --in-place=.bak s/x/y/ ${home}/file` }), "sed --in-place=値 境界外 拒否");
       blocked(await call(handler, "bash", { command: `sed -i -e s/x/y/ ${home}/file README.md` }), "sed -i -e の最初のファイル 境界外 拒否");
       allowed(await call(handler, "bash", { command: "sed -n p README.md" }), "sed -n はスクリプトを値として取らない");
+      // 書庫名の - は標準入出力。入力ファイル・展開先・リダイレクト先の検査は残す。
+      for (const command of ["tar cf - files", "tar -cf - files", "tar --create --file=- files"]) {
+        allowed(await call(handler, "bash", { command: "cd ~ && " + command }), command + " は標準出力");
+      }
+      blocked(await call(handler, "bash", { command: "cd ~ && tar cf ./- files" }), "tar ./- は実ファイル");
+      blocked(await call(handler, "bash", { command: "tar cf - ~/.ssh/id_rsa" }), "tar 標準出力でも入力を検査");
+      blocked(await call(handler, "bash", { command: "tar cf - files > ~/oops.tar" }), "tar 標準出力のリダイレクト先を検査");
+      blocked(await call(handler, "bash", { command: "cd ~ && tar xf -" }), "tar 標準入力でも展開先を検査");
+      allowed(await call(handler, "bash", { command: "tar xf -" }), "tar 標準入力から境界内へ展開");
       blocked(await call(handler, "bash", { command: `tar cf ${home}/oops.tar files` }), "tar cf (伝統形) 境界外 archive 拒否");
       blocked(await call(handler, "bash", { command: `tar --create --file=${home}/oops.tar files` }), "tar --file= 境界外 archive 拒否");
       allowed(await call(handler, "bash", { command: "tar -c -f out.tar tests" }), "tar -c -f の書庫と入力は境界内");

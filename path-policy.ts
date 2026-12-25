@@ -129,8 +129,8 @@ export function selectDenyMatch(
 
 export function formatDenyReason(head: string, reason: string): string {
   return reason
-    ? `${head}。理由: ${reason}（認可判断のため代替経路も禁止）`
-    : `${head}。認可判断のため代替経路も禁止。`;
+    ? `${head}。理由: ${reason}（認可判断のため、ユーザーの指示なしでは代替経路も禁止）`
+    : `${head}。認可判断のため、ユーザーの指示なしでは代替経路も禁止。`;
 }
 
 function matchingPathDeny(deny: Readonly<DenyRules>, candidates: readonly string[]): MatchedDenyRule | undefined {

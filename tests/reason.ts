@@ -14,7 +14,7 @@ export function registerReasonTests(): void {
       blocked(result, "bash git push");
       assert.equal(
         result?.reason,
-        "bash 拒否「git push *」に一致。認可判断のため代替経路も禁止。",
+        "bash 拒否「git push *」に一致。認可判断のため、ユーザーの指示なしでは代替経路も禁止。",
       );
       assert.equal(result?.reason?.includes("理由:"), false, "空理由では「理由:」を含まない");
     } finally {
@@ -71,7 +71,7 @@ export function registerReasonTests(): void {
       blocked(addRes, "bash 複数一致の理由あり規則");
       assert.equal(
         addRes?.reason,
-        "bash 拒否「git add -A *」に一致。理由: 関係ない変更を巻き込んでコミットする事故を防ぐため。ファイルを個別に指定してステージすること。（認可判断のため代替経路も禁止）",
+        "bash 拒否「git add -A *」に一致。理由: 関係ない変更を巻き込んでコミットする事故を防ぐため。ファイルを個別に指定してステージすること。（認可判断のため、ユーザーの指示なしでは代替経路も禁止）",
       );
 
       // bash: 非空理由同士の複数一致は記述順で先勝ち
@@ -90,7 +90,7 @@ export function registerReasonTests(): void {
       blocked(twoRes, "bash 非空理由同士の先勝ち");
       assert.equal(
         twoRes?.reason,
-        "bash 拒否「git * -A *」に一致。理由: 一括ステージ禁止（認可判断のため代替経路も禁止）",
+        "bash 拒否「git * -A *」に一致。理由: 一括ステージ禁止（認可判断のため、ユーザーの指示なしでは代替経路も禁止）",
       );
 
       // bash: 空白のみの理由は空理由同等
@@ -101,7 +101,7 @@ export function registerReasonTests(): void {
       const hWs = await handlerFor(wsBashConfig);
       const wsRes = await call(hWs, "bash", { command: "git push" });
       blocked(wsRes, "bash 空白のみ理由");
-      assert.equal(wsRes?.reason, "bash 拒否「git push *」に一致。認可判断のため代替経路も禁止。");
+      assert.equal(wsRes?.reason, "bash 拒否「git push *」に一致。認可判断のため、ユーザーの指示なしでは代替経路も禁止。");
 
       // 非文字列値エントリは無視され、同じオブジェクトの有効エントリは残る
       const hMain = await handlerFor(config);
@@ -116,21 +116,21 @@ export function registerReasonTests(): void {
         blocked(res, `${toolName} 理由あり拒否`);
         assert.equal(
           res?.reason,
-          `読み取り拒否「${tempRootSlash}/secret/id_rsa」に一致。理由: 秘密鍵の読み取りを防ぐため（認可判断のため代替経路も禁止）`,
+          `読み取り拒否「${tempRootSlash}/secret/id_rsa」に一致。理由: 秘密鍵の読み取りを防ぐため（認可判断のため、ユーザーの指示なしでは代替経路も禁止）`,
         );
       }
       const catRes = await call(hMain, "bash", { command: `cat '${secretFileSlash}'` });
       blocked(catRes, "bash 直接読み取りの理由あり拒否");
       assert.equal(
         catRes?.reason,
-        `読み取り拒否「${tempRootSlash}/secret/id_rsa」に一致。理由: 秘密鍵の読み取りを防ぐため（認可判断のため代替経路も禁止）`,
+        `読み取り拒否「${tempRootSlash}/secret/id_rsa」に一致。理由: 秘密鍵の読み取りを防ぐため（認可判断のため、ユーザーの指示なしでは代替経路も禁止）`,
       );
 
       const emptyReadRes = await call(hMain, "read", { path: `${tempRootSlash}/empty/x` });
       blocked(emptyReadRes, "read 空白のみ理由");
       assert.equal(
         emptyReadRes?.reason,
-        `読み取り拒否「${tempRootSlash}/empty/**」に一致。認可判断のため代替経路も禁止。`,
+        `読み取り拒否「${tempRootSlash}/empty/**」に一致。認可判断のため、ユーザーの指示なしでは代替経路も禁止。`,
       );
       allowed(await call(hMain, "read", { path: `${tempRootSlash}/secret/allowed.txt` }), "read allow 優先");
 
@@ -138,14 +138,14 @@ export function registerReasonTests(): void {
       blocked(grepTreeRes, "再帰読み取りの理由あり拒否");
       assert.equal(
         grepTreeRes?.reason,
-        `再帰読み取り対象内に読み取り拒否「${tempRootSlash}/secret/id_rsa」の保護対象あり。理由: 秘密鍵の読み取りを防ぐため（認可判断のため代替経路も禁止）`,
+        `再帰読み取り対象内に読み取り拒否「${tempRootSlash}/secret/id_rsa」の保護対象あり。理由: 秘密鍵の読み取りを防ぐため（認可判断のため、ユーザーの指示なしでは代替経路も禁止）`,
       );
 
       const emptyTreeRes = await call(hMain, "bash", { command: `grep -r x '${emptyDir.replaceAll("\\", "/")}'` });
       blocked(emptyTreeRes, "再帰読み取りの空白のみ理由");
       assert.equal(
         emptyTreeRes?.reason,
-        `再帰読み取り対象内に読み取り拒否「${tempRootSlash}/empty/**」の保護対象あり。認可判断のため代替経路も禁止。`,
+        `再帰読み取り対象内に読み取り拒否「${tempRootSlash}/empty/**」の保護対象あり。認可判断のため、ユーザーの指示なしでは代替経路も禁止。`,
       );
 
       // write: 理由あり（複数一致）・空白のみ・deny 優先・edit・bash 直接書き込み・outsideDefault 非干渉
@@ -157,20 +157,20 @@ export function registerReasonTests(): void {
         blocked(res, "write 理由あり拒否");
         assert.equal(
           res?.reason,
-          "書き込み拒否「.git/config」に一致。理由: Git の管理設定を壊さないため（認可判断のため代替経路も禁止）",
+          "書き込み拒否「.git/config」に一致。理由: Git の管理設定を壊さないため（認可判断のため、ユーザーの指示なしでは代替経路も禁止）",
         );
       }
       const emptyWriteRes = await call(hMain, "write", { path: "NUL", content: "x" });
       blocked(emptyWriteRes, "write 空白のみ理由");
       assert.equal(
         emptyWriteRes?.reason,
-        "書き込み拒否「**/NUL」に一致。認可判断のため代替経路も禁止。",
+        "書き込み拒否「**/NUL」に一致。認可判断のため、ユーザーの指示なしでは代替経路も禁止。",
       );
       const writeDenyPriority = await call(hMain, "write", { path: ".git/allowed-test", content: "x" });
       blocked(writeDenyPriority, "write は deny 優先を維持");
       assert.equal(
         writeDenyPriority?.reason,
-        "書き込み拒否「.git/**」に一致。認可判断のため代替経路も禁止。",
+        "書き込み拒否「.git/**」に一致。認可判断のため、ユーザーの指示なしでは代替経路も禁止。",
       );
       const outsideRes = await call(hMain, "write", {
         path: join(homedir(), "pi-tool-filter-reason-outside-never-created.txt"),
@@ -199,7 +199,7 @@ export function registerReasonTests(): void {
       blocked(validBashStillWorks, "配列 deny が他にあっても有効な bash.deny は機能する");
       assert.equal(
         validBashStillWorks?.reason,
-        "bash 拒否「git reset --hard *」に一致。理由: 変更破棄の保護（認可判断のため代替経路も禁止）",
+        "bash 拒否「git reset --hard *」に一致。理由: 変更破棄の保護（認可判断のため、ユーザーの指示なしでは代替経路も禁止）",
       );
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
